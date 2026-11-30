@@ -1667,7 +1667,13 @@ function bindArticleActionMenuTagChips(container) {
 
 function ensureArticleActionMenu() {
   let menu = document.getElementById('article-reader-article-action-menu');
-  if (menu && menu.querySelector('[data-action="fetch-fulltext"]') && menu.querySelector('[data-action-tags]')) {
+  if (
+    menu &&
+    menu.querySelector('[data-action="fetch-fulltext"]') &&
+    menu.querySelector('[data-action="show-fulltext"]') &&
+    menu.querySelector('[data-action-tags]') &&
+    menu.querySelector('[data-action-meta]')
+  ) {
     return menu;
   }
   if (menu && menu.parentNode) menu.parentNode.removeChild(menu);
@@ -1678,6 +1684,8 @@ function ensureArticleActionMenu() {
   menu.style.minWidth = '140px';
   menu.innerHTML = `
     <div class="article-reader-action-menu-tags hidden" data-action-tags></div>
+    <div class="article-reader-action-menu-meta hidden" data-action-meta></div>
+    <button type="button" class="article-reader-group-context-item hidden" data-action="show-fulltext">显示正文</button>
     <div class="article-reader-action-menu-divider hidden" data-action-tags-divider></div>
     <button type="button" class="article-reader-group-context-item" data-action="toggle-like">标记喜欢</button>
     <button type="button" class="article-reader-group-context-item" data-action="toggle-read">标记为已读</button>
@@ -1765,6 +1773,21 @@ function ensureArticleActionMenu() {
       window.open(articleUrl, '_blank', 'noopener');
       return;
     }
+    if (action === 'show-fulltext') {
+      const hasFulltext =
+        article.fulltext_status === 'success' || !!String(article.fulltext_html || '').trim();
+      if (!hasFulltext) {
+        showMsg('当前文章暂无正文', true);
+        return;
+      }
+      const articleId = Number(article.id);
+      if (Number.isFinite(articleId)) {
+        markArticleReadLocalByIndex(idx);
+        markArticleAsRead(articleId);
+      }
+      await openSidePanelForArticle(idx, 'body');
+      return;
+    }
     if (action === 'fetch-fulltext') {
       await triggerArticleFulltextFetch(article, idx);
       return;
@@ -1807,6 +1830,10 @@ function closeArticleActionMenu() {
   const menu = document.getElementById('article-reader-article-action-menu');
   if (!menu) return;
   menu.classList.add('hidden');
+  menu.classList.remove('is-mobile-sheet');
+  menu.style.width = '';
+  menu.style.maxWidth = '';
+  menu.style.minWidth = '140px';
   articleActionMenuState = { index: null };
 }
 
@@ -1816,13 +1843,16 @@ function openArticleActionMenu(anchorEl, articleIndex) {
   if (!Number.isFinite(idx) || !currentArticles[idx]) return;
   const menu = ensureArticleActionMenu();
   const article = currentArticles[idx];
+  const mobilePortrait = isReaderMobilePortraitLayout();
   const toggleReadBtn = menu.querySelector('[data-action="toggle-read"]');
   const toggleLikeBtn = menu.querySelector('[data-action="toggle-like"]');
   const fetchFulltextBtn = menu.querySelector('[data-action="fetch-fulltext"]');
+  const showFulltextBtn = menu.querySelector('[data-action="show-fulltext"]');
   const translateBtn = menu.querySelector('[data-action="translate-article"]');
   const assignThemesBtn = menu.querySelector('[data-action="assign-themes"]');
   const annotateBtn = menu.querySelector('[data-action="annotate-category"]');
   const tagsEl = menu.querySelector('[data-action-tags]');
+  const metaEl = menu.querySelector('[data-action-meta]');
   const tagsDivider = menu.querySelector('[data-action-tags-divider]');
   const feedData = resolveFeedById(getArticleFeedId(article));
   if (toggleReadBtn instanceof HTMLElement) {
@@ -1856,33 +1886,71 @@ function openArticleActionMenu(anchorEl, articleIndex) {
     annotateBtn.classList.toggle('hidden', !authHeaders());
   }
 
-  // 竖屏：行内标签已隐藏，改在三点菜单顶部展示
+  const hasFulltext =
+    article.fulltext_status === 'success' || !!String(article.fulltext_html || '').trim();
+  if (showFulltextBtn instanceof HTMLElement) {
+    showFulltextBtn.classList.toggle('hidden', !(mobilePortrait && hasFulltext));
+  }
+
+  // 竖屏：行内标签 / 正文按钮 / 抓取时间收进菜单
+  let hasMobileExtra = false;
   if (tagsEl instanceof HTMLElement) {
-    const showTags = isReaderMobilePortraitLayout();
-    const tagsHtml = showTags ? buildArticleActionMenuTagsHtml(article) : '';
+    const tagsHtml = mobilePortrait ? buildArticleActionMenuTagsHtml(article) : '';
     if (tagsHtml) {
       tagsEl.innerHTML = `<div class="article-reader-action-menu-tags-label">标签</div><div class="article-reader-action-menu-tags-list">${tagsHtml}</div>`;
       tagsEl.classList.remove('hidden');
-      if (tagsDivider) tagsDivider.classList.remove('hidden');
       bindArticleActionMenuTagChips(tagsEl);
+      hasMobileExtra = true;
     } else {
       tagsEl.innerHTML = '';
       tagsEl.classList.add('hidden');
-      if (tagsDivider) tagsDivider.classList.add('hidden');
     }
   }
+  if (metaEl instanceof HTMLElement) {
+    if (mobilePortrait) {
+      const timeValue = article.created_at || article.createdAt || article.created_time || article.pub_date;
+      const addedTime = formatFriendlyAddedTime(timeValue) || '未知时间';
+      metaEl.innerHTML = `<div class="article-reader-action-menu-meta-row"><span class="article-reader-action-menu-meta-label">抓取时间</span><span class="article-reader-action-menu-meta-value">${escapeHtml(addedTime)}</span></div>`;
+      metaEl.classList.remove('hidden');
+      hasMobileExtra = true;
+    } else {
+      metaEl.innerHTML = '';
+      metaEl.classList.add('hidden');
+    }
+  }
+  if (mobilePortrait && hasFulltext) hasMobileExtra = true;
+  if (tagsDivider) tagsDivider.classList.toggle('hidden', !hasMobileExtra);
 
   articleActionMenuState = { index: idx };
+  menu.classList.toggle('is-mobile-sheet', mobilePortrait);
   menu.classList.remove('hidden');
 
-  const rect = anchorEl.getBoundingClientRect();
-  const menuWidth = Math.max(menu.offsetWidth || 150, isReaderMobilePortraitLayout() ? 220 : 150);
-  const menuHeight = menu.offsetHeight || 180;
-  const left = Math.min(Math.max(8, rect.right - menuWidth), window.innerWidth - menuWidth - 8);
-  const top = Math.min(Math.max(8, rect.bottom + 6), window.innerHeight - menuHeight - 8);
-  menu.style.minWidth = `${menuWidth}px`;
-  menu.style.left = `${left}px`;
-  menu.style.top = `${top}px`;
+  if (mobilePortrait) {
+    const menuWidth = Math.round(window.innerWidth * 0.7);
+    menu.style.width = `${menuWidth}px`;
+    menu.style.minWidth = `${menuWidth}px`;
+    menu.style.maxWidth = `${menuWidth}px`;
+    // 先显示再量高度，垂直大致居中并避开边缘
+    const menuHeight = menu.offsetHeight || 240;
+    const left = Math.round((window.innerWidth - menuWidth) / 2);
+    const top = Math.min(
+      Math.max(12, Math.round((window.innerHeight - menuHeight) / 2)),
+      window.innerHeight - menuHeight - 12,
+    );
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  } else {
+    menu.style.width = '';
+    menu.style.maxWidth = '';
+    menu.style.minWidth = '140px';
+    const rect = anchorEl.getBoundingClientRect();
+    const menuWidth = menu.offsetWidth || 150;
+    const menuHeight = menu.offsetHeight || 180;
+    const left = Math.min(Math.max(8, rect.right - menuWidth), window.innerWidth - menuWidth - 8);
+    const top = Math.min(Math.max(8, rect.bottom + 6), window.innerHeight - menuHeight - 8);
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  }
 }
 
 async function triggerArticleFulltextFetch(article, idx) {

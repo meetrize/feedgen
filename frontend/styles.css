@@ -1812,10 +1812,11 @@ body.article-reader-page {
 
 .article-reader-action-menu-tags {
   padding: 0.25rem 0.35rem 0.45rem;
-  max-width: min(280px, calc(100vw - 24px));
+  max-width: 100%;
 }
 
 .article-reader-action-menu-tags.hidden,
+.article-reader-action-menu-meta.hidden,
 .article-reader-action-menu-divider.hidden {
   display: none;
 }
@@ -1850,10 +1851,41 @@ body.article-reader-page {
   padding: 2px 8px 2px 4px;
 }
 
+.article-reader-action-menu-meta {
+  padding: 0.15rem 0.5rem 0.45rem;
+}
+
+.article-reader-action-menu-meta-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.article-reader-action-menu-meta-label {
+  color: #6b7c8c;
+  flex: 0 0 auto;
+}
+
+.article-reader-action-menu-meta-value {
+  color: #2f4558;
+  text-align: right;
+  min-width: 0;
+  word-break: break-word;
+}
+
 .article-reader-action-menu-divider {
   height: 1px;
   margin: 0.15rem 0.35rem 0.35rem;
   background: #e6edf3;
+}
+
+#article-reader-article-action-menu.is-mobile-sheet {
+  box-sizing: border-box;
+  max-height: min(78vh, 560px);
+  overflow-y: auto;
 }
 
 .article-reader-group-context-item {
