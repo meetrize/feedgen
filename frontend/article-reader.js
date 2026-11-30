@@ -1605,9 +1605,71 @@ async function openThemeAssignMenu(anchor, articleIndex) {
   menu.style.top = `${top}px`;
 }
 
+function isReaderMobilePortraitLayout() {
+  const layout = document.querySelector('.article-reader-layout');
+  return !!(layout && layout.classList.contains('is-reader-mobile-portrait'));
+}
+
+/** 竖屏三点菜单内：展示本篇全部主题/股票/分类标签 */
+function buildArticleActionMenuTagsHtml(article) {
+  if (!article) return '';
+  const financeChips = buildFinanceChipsHtml(article.finance_instruments, 20);
+  const aiChip = buildArticleListAiCategoryChip(article.ai_category);
+  const tags = Array.isArray(article.tags) ? article.tags : [];
+  const themeChips = tags
+    .map((tag) => {
+      const tagId = Number(tag.id);
+      if (!Number.isFinite(tagId)) return '';
+      const name = String(tag.name || '');
+      const style = tagChipInlineStyle(tag.color);
+      return `<button type="button" class="article-reader-list-tag-chip" data-tag-filter-id="${tagId}" data-tag-name="${escapeHtml(name)}" style="${style}" title="${escapeHtml(name)}">${escapeHtml(name)}</button>`;
+    })
+    .filter(Boolean)
+    .join('');
+  if (!financeChips && !aiChip && !themeChips) return '';
+  return `${financeChips}${aiChip}${themeChips}`;
+}
+
+function bindArticleActionMenuTagChips(container) {
+  if (!(container instanceof HTMLElement)) return;
+  container.querySelectorAll('[data-tag-filter-id]').forEach((chip) => {
+    chip.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const tagId = Number(chip.getAttribute('data-tag-filter-id'));
+      const tagName = chip.getAttribute('data-tag-name') || '';
+      if (!Number.isFinite(tagId)) return;
+      closeArticleActionMenu();
+      await selectTagFilter(tagId, tagName);
+    });
+  });
+  container.querySelectorAll('[data-category-filter-id]').forEach((chip) => {
+    chip.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const categoryId = Number(chip.getAttribute('data-category-filter-id'));
+      const categoryName = chip.getAttribute('data-category-name') || '';
+      if (!Number.isFinite(categoryId)) return;
+      closeArticleActionMenu();
+      await selectCategoryFilter(categoryId, categoryName);
+    });
+  });
+  container.querySelectorAll('[data-finance-kline-url]').forEach((chip) => {
+    chip.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openFinanceKlineFromChip(chip);
+      closeArticleActionMenu();
+    });
+  });
+  scheduleHydrateFinanceChipQuotes(container);
+}
+
 function ensureArticleActionMenu() {
   let menu = document.getElementById('article-reader-article-action-menu');
-  if (menu && menu.querySelector('[data-action="fetch-fulltext"]')) return menu;
+  if (menu && menu.querySelector('[data-action="fetch-fulltext"]') && menu.querySelector('[data-action-tags]')) {
+    return menu;
+  }
   if (menu && menu.parentNode) menu.parentNode.removeChild(menu);
   menu = document.createElement('div');
   menu.id = 'article-reader-article-action-menu';
@@ -1615,6 +1677,8 @@ function ensureArticleActionMenu() {
   menu.style.position = 'fixed';
   menu.style.minWidth = '140px';
   menu.innerHTML = `
+    <div class="article-reader-action-menu-tags hidden" data-action-tags></div>
+    <div class="article-reader-action-menu-divider hidden" data-action-tags-divider></div>
     <button type="button" class="article-reader-group-context-item" data-action="toggle-like">标记喜欢</button>
     <button type="button" class="article-reader-group-context-item" data-action="toggle-read">标记为已读</button>
     <button type="button" class="article-reader-group-context-item" data-action="open-link">打开原文</button>
@@ -1630,6 +1694,8 @@ function ensureArticleActionMenu() {
   menu.addEventListener('click', async (event) => {
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
+    // 标签区点击由 bindArticleActionMenuTagChips 处理
+    if (target.closest('[data-action-tags]')) return;
     const actionBtn = target.closest('[data-action]');
     if (!(actionBtn instanceof HTMLElement)) return;
     const action = actionBtn.getAttribute('data-action');
@@ -1756,6 +1822,8 @@ function openArticleActionMenu(anchorEl, articleIndex) {
   const translateBtn = menu.querySelector('[data-action="translate-article"]');
   const assignThemesBtn = menu.querySelector('[data-action="assign-themes"]');
   const annotateBtn = menu.querySelector('[data-action="annotate-category"]');
+  const tagsEl = menu.querySelector('[data-action-tags]');
+  const tagsDivider = menu.querySelector('[data-action-tags-divider]');
   const feedData = resolveFeedById(getArticleFeedId(article));
   if (toggleReadBtn instanceof HTMLElement) {
     toggleReadBtn.textContent = article.is_read ? '标记为未读' : '标记为已读';
@@ -1788,14 +1856,31 @@ function openArticleActionMenu(anchorEl, articleIndex) {
     annotateBtn.classList.toggle('hidden', !authHeaders());
   }
 
+  // 竖屏：行内标签已隐藏，改在三点菜单顶部展示
+  if (tagsEl instanceof HTMLElement) {
+    const showTags = isReaderMobilePortraitLayout();
+    const tagsHtml = showTags ? buildArticleActionMenuTagsHtml(article) : '';
+    if (tagsHtml) {
+      tagsEl.innerHTML = `<div class="article-reader-action-menu-tags-label">标签</div><div class="article-reader-action-menu-tags-list">${tagsHtml}</div>`;
+      tagsEl.classList.remove('hidden');
+      if (tagsDivider) tagsDivider.classList.remove('hidden');
+      bindArticleActionMenuTagChips(tagsEl);
+    } else {
+      tagsEl.innerHTML = '';
+      tagsEl.classList.add('hidden');
+      if (tagsDivider) tagsDivider.classList.add('hidden');
+    }
+  }
+
   articleActionMenuState = { index: idx };
   menu.classList.remove('hidden');
 
   const rect = anchorEl.getBoundingClientRect();
-  const menuWidth = menu.offsetWidth || 150;
+  const menuWidth = Math.max(menu.offsetWidth || 150, isReaderMobilePortraitLayout() ? 220 : 150);
   const menuHeight = menu.offsetHeight || 180;
   const left = Math.min(Math.max(8, rect.right - menuWidth), window.innerWidth - menuWidth - 8);
   const top = Math.min(Math.max(8, rect.bottom + 6), window.innerHeight - menuHeight - 8);
+  menu.style.minWidth = `${menuWidth}px`;
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
 }

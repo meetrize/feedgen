@@ -1810,6 +1810,52 @@ body.article-reader-page {
   z-index: 3000;
 }
 
+.article-reader-action-menu-tags {
+  padding: 0.25rem 0.35rem 0.45rem;
+  max-width: min(280px, calc(100vw - 24px));
+}
+
+.article-reader-action-menu-tags.hidden,
+.article-reader-action-menu-divider.hidden {
+  display: none;
+}
+
+.article-reader-action-menu-tags-label {
+  font-size: 0.72rem;
+  color: #6b7c8c;
+  margin: 0 0 0.35rem;
+  padding: 0 0.15rem;
+}
+
+.article-reader-action-menu-tags-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  max-height: min(28vh, 160px);
+  overflow-y: auto;
+}
+
+.article-reader-action-menu-tags-list .finance-chip,
+.article-reader-action-menu-tags-list .ai-category-chip,
+.article-reader-action-menu-tags-list .article-reader-list-tag-chip {
+  flex: 0 1 auto;
+  max-width: 100%;
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 2px 8px;
+}
+
+.article-reader-action-menu-tags-list .finance-chip {
+  padding: 2px 8px 2px 4px;
+}
+
+.article-reader-action-menu-divider {
+  height: 1px;
+  margin: 0.15rem 0.35rem 0.35rem;
+  background: #e6edf3;
+}
+
 .article-reader-group-context-item {
   width: 100%;
   border: none;

@@ -4237,7 +4237,9 @@
 
       .article-reader-layout.is-reader-mobile-portrait #article-reader-list .article-reader-item-title-line {
         max-width: 100%;
-        width: fit-content;
+        width: 100%;
+        flex: 1 1 auto;
+        min-width: 0;
       }
 
       .article-reader-layout.is-reader-mobile-portrait #article-reader-list .article-reader-item-title {
@@ -4247,8 +4249,9 @@
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-        max-width: none;
-        flex: 0 1 auto;
+        max-width: 100%;
+        flex: 1 1 auto;
+        min-width: 0;
       }
 
       .article-reader-layout.is-reader-mobile-portrait #article-reader-list .article-reader-title-icon-btn {
@@ -4261,49 +4264,14 @@
         height: 15px;
       }
 
-      /* 手机：标签仍紧跟标题同行，尽量完整显示 */
+      /* 竖屏：行内标签收进三点菜单，优先保证标题可读 */
       .article-reader-layout.is-reader-mobile-portrait #article-reader-list .article-reader-item-tags,
       .article-reader-layout.is-reader-mobile-portrait #article-reader-list.layout-title-only .article-reader-item-tags {
-        display: inline-flex !important;
-        flex-direction: row !important;
-        flex-wrap: nowrap !important;
-        align-items: center;
-        gap: 3px;
-        width: auto;
-        max-width: none !important;
-        flex: 0 0 auto;
-        margin-top: 0;
-        overflow: visible;
+        display: none !important;
       }
 
       .article-reader-layout.is-reader-mobile-portrait #article-reader-list .article-reader-item-inline-summary {
-        flex: 1 1 0;
-        min-width: 1.5rem;
-        max-width: none;
-      }
-
-      .article-reader-layout.is-reader-mobile-portrait #article-reader-list .article-reader-item-tags > .finance-chip,
-      .article-reader-layout.is-reader-mobile-portrait #article-reader-list .article-reader-item-tags > .ai-category-chip,
-      .article-reader-layout.is-reader-mobile-portrait #article-reader-list .article-reader-item-tags > .article-reader-list-tag-chip {
-        flex: 0 0 auto !important;
-        width: auto !important;
-        max-width: 10rem;
-      }
-
-      .article-reader-layout.is-reader-mobile-portrait #article-reader-list .finance-chip {
-        padding: 0 5px 0 2px;
-        gap: 2px;
-        font-size: 10px;
-        max-width: 10rem;
-      }
-
-      .article-reader-layout.is-reader-mobile-portrait #article-reader-list .finance-chip-badge {
-        font-size: 8px;
-        padding: 0 2px;
-      }
-
-      .article-reader-layout.is-reader-mobile-portrait #article-reader-list .finance-chip-pct {
-        font-size: 9px;
+        display: none !important;
       }
 
       .article-reader-layout.is-reader-mobile-portrait #article-reader-list:not(.layout-cards) .article-reader-item {
@@ -4312,18 +4280,20 @@
 
       .article-reader-layout.is-reader-mobile-portrait #article-reader-list.layout-title-only .article-reader-item-title-line {
         max-width: 100%;
-        width: fit-content;
-        flex: 0 1 auto;
+        width: 100%;
+        flex: 1 1 auto;
+        min-width: 0;
       }
 
       .article-reader-layout.is-reader-mobile-portrait #article-reader-list.layout-title-only .article-reader-item-title {
-        max-width: none;
-        flex: 0 1 auto;
+        max-width: 100%;
+        flex: 1 1 auto;
+        min-width: 0;
       }
 
       .article-reader-layout.is-reader-mobile-portrait #article-reader-list.layout-cards .article-reader-item-title-line {
-        align-items: flex-start;
-        width: fit-content;
+        align-items: center;
+        width: 100%;
         max-width: 100%;
       }
 
