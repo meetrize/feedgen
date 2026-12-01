@@ -3886,6 +3886,17 @@ function openAddFeedDialog() {
       <input type="checkbox" id="reader-feed-needs-translation" />
       英文源需要翻译（爬取后自动将标题和简介译为中文）
     </label>
+    <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">更新间隔</label>
+    <div style="position:relative;padding-top:24px;">
+      <div style="position:absolute;left:0;top:0;font-size:12px;color:#0969da;font-weight:600;">VIP 专享（&lt;1800 秒）</div>
+      <input id="reader-feed-interval" type="range" min="60" max="7200" step="60" value="1800" style="width:100%;accent-color:#1f6feb;">
+      <div style="display:flex;justify-content:space-between;margin-top:4px;font-size:12px;color:#7a8794;">
+        <span>60 秒</span>
+        <span id="reader-feed-interval-value" style="color:#1f3344;font-weight:600;">1800 秒</span>
+        <span>7200 秒</span>
+      </div>
+      <div id="reader-feed-vip-track" style="position:absolute;left:0;top:29px;height:4px;background:#0b3b8a;border-radius:999px;pointer-events:none;"></div>
+    </div>
     <p id="reader-feed-dialog-msg" style="margin:8px 0 0;min-height:18px;font-size:12px;color:#7a8794;"></p>
     <div id="reader-public-feed-panel" style="display:none;margin-top:12px;padding:12px;border:1px solid #e4eaf0;border-radius:10px;background:#f8fbfe;"></div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
@@ -3901,6 +3912,9 @@ function openAddFeedDialog() {
   const faviconInput = dialog.querySelector('#reader-feed-favicon-input');
   const groupSelect = dialog.querySelector('#reader-feed-group-select');
   const addGroupBtn = dialog.querySelector('button[data-act="add-group"]');
+  const intervalInput = dialog.querySelector('#reader-feed-interval');
+  const intervalValueEl = dialog.querySelector('#reader-feed-interval-value');
+  const vipTrackEl = dialog.querySelector('#reader-feed-vip-track');
   const msgEl = dialog.querySelector('#reader-feed-dialog-msg');
   const publicPanel = dialog.querySelector('#reader-public-feed-panel');
   const confirmBtn = dialog.querySelector('button[data-act="confirm"]');
@@ -3911,6 +3925,9 @@ function openAddFeedDialog() {
     !(faviconInput instanceof HTMLInputElement) ||
     !(groupSelect instanceof HTMLSelectElement) ||
     !(addGroupBtn instanceof HTMLButtonElement) ||
+    !(intervalInput instanceof HTMLInputElement) ||
+    !(intervalValueEl instanceof HTMLElement) ||
+    !(vipTrackEl instanceof HTMLElement) ||
     !(msgEl instanceof HTMLElement) ||
     !(confirmBtn instanceof HTMLButtonElement) ||
     !(cancelBtn instanceof HTMLButtonElement)
@@ -3918,6 +3935,31 @@ function openAddFeedDialog() {
     if (mask.parentNode) mask.parentNode.removeChild(mask);
     return;
   }
+
+  function renderIntervalHint(rawValue) {
+    const value = ensureValidIntervalValue(rawValue);
+    intervalInput.value = String(value);
+    intervalValueEl.textContent = `${value} 秒`;
+    const vipPercent = getVipTrackPercent(Math.min(1800, value), Number(intervalInput.min), Number(intervalInput.max));
+    vipTrackEl.style.width = `${vipPercent}%`;
+  }
+
+  renderIntervalHint(1800);
+
+  let vipPromptLock = false;
+  intervalInput.addEventListener('input', async () => {
+    renderIntervalHint(intervalInput.value);
+    const intervalValue = ensureValidIntervalValue(intervalInput.value);
+    if (intervalValue >= 1800 || vipPromptLock) return;
+    vipPromptLock = true;
+    const shouldUpgrade = await createUpgradeMembershipConfirmDialog();
+    intervalInput.value = '1800';
+    renderIntervalHint(1800);
+    if (shouldUpgrade) {
+      window.location.href = 'membership.html';
+    }
+    vipPromptLock = false;
+  });
 
   function closeDialog() {
     if (feedTitleAutoFillController) {
@@ -4172,6 +4214,7 @@ function openAddFeedDialog() {
     const feedUrl = urlInput.value.trim();
     const feedTitle = titleInput.value.trim();
     const faviconUrl = faviconInput.value.trim();
+    const updateInterval = ensureValidIntervalValue(intervalInput.value);
     if (!feedUrl) {
       msgEl.textContent = '请先输入 Feed 地址';
       return;
@@ -4182,6 +4225,10 @@ function openAddFeedDialog() {
     }
     if (lastCheckSourceMatch === 'public' || lastCheckSourceMatch === 'pending') {
       msgEl.textContent = lastCheckSourceMatch === 'pending' ? '同源审核中，暂不可创建私有源' : '请使用上方一键订阅公开源';
+      return;
+    }
+    if (updateInterval < 1800) {
+      msgEl.textContent = '小于 1800 秒的更新间隔为高级会员专享';
       return;
     }
     confirmBtn.disabled = true;
@@ -4205,6 +4252,7 @@ function openAddFeedDialog() {
           sourceType: 'native',
           useProxy,
           needsTranslation,
+          updateInterval,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -4816,8 +4864,8 @@ async function editFeed(feedData) {
     <h3 style="margin:0 0 12px;font-size:16px;color:#1f3344;">修改 Feed</h3>
     <label style="display:block;margin:0 0 6px;color:#4c6072;font-size:13px;">Feed 名称</label>
     <input id="reader-feed-edit-name" type="text" style="width:100%;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;">
-    <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">描述</label>
-    <textarea id="reader-feed-edit-desc" rows="4" style="width:100%;padding:8px 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;resize:vertical;"></textarea>
+    <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">Feed 地址</label>
+    <div id="reader-feed-edit-url" style="width:100%;min-height:34px;padding:8px 10px;border:1px solid #e4eaf0;border-radius:6px;box-sizing:border-box;background:#f8fbfe;color:#1f3344;font-size:13px;line-height:1.4;word-break:break-all;"></div>
     <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">Favicon 地址</label>
     <div style="display:flex;gap:8px;align-items:center;">
       <input id="reader-feed-edit-favicon" type="url" placeholder="https://example.com/favicon.ico" style="flex:1;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;">
@@ -4827,9 +4875,6 @@ async function editFeed(feedData) {
     <select id="reader-feed-edit-group" style="width:100%;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;background:#fff;">
       <option value="">未分组</option>
     </select>
-    <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">排序</label>
-    <input id="reader-feed-edit-sort-order" type="number" min="0" max="999999" step="1" style="width:100%;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;">
-    <p style="margin:4px 0 0;font-size:12px;color:#7a8794;">数字越小越靠前，可在左侧 Feed 列表中调整显示顺序</p>
     <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">是否经过代理</label>
     <div style="display:flex;flex-wrap:wrap;gap:12px 16px;align-items:center;">
       <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:#1f3344;cursor:pointer;">
@@ -4864,11 +4909,10 @@ async function editFeed(feedData) {
   document.body.appendChild(mask);
 
   const nameInput = dialog.querySelector('#reader-feed-edit-name');
-  const descInput = dialog.querySelector('#reader-feed-edit-desc');
+  const urlEl = dialog.querySelector('#reader-feed-edit-url');
   const faviconInput = dialog.querySelector('#reader-feed-edit-favicon');
   const faviconFetchBtn = dialog.querySelector('#reader-feed-edit-favicon-fetch');
   const groupSelect = dialog.querySelector('#reader-feed-edit-group');
-  const sortOrderInput = dialog.querySelector('#reader-feed-edit-sort-order');
   const intervalInput = dialog.querySelector('#reader-feed-edit-interval');
   const intervalValueEl = dialog.querySelector('#reader-feed-edit-interval-value');
   const vipTrackEl = dialog.querySelector('#reader-feed-edit-vip-track');
@@ -4877,11 +4921,10 @@ async function editFeed(feedData) {
   const cancelBtn = dialog.querySelector('button[data-act="cancel"]');
   if (
     !(nameInput instanceof HTMLInputElement) ||
-    !(descInput instanceof HTMLTextAreaElement) ||
+    !(urlEl instanceof HTMLElement) ||
     !(faviconInput instanceof HTMLInputElement) ||
     !(faviconFetchBtn instanceof HTMLButtonElement) ||
     !(groupSelect instanceof HTMLSelectElement) ||
-    !(sortOrderInput instanceof HTMLInputElement) ||
     !(intervalInput instanceof HTMLInputElement) ||
     !(intervalValueEl instanceof HTMLElement) ||
     !(vipTrackEl instanceof HTMLElement) ||
@@ -4927,19 +4970,20 @@ async function editFeed(feedData) {
   }
 
   const initialName = String(feedData.title || '').trim();
-  const initialDesc = String(feedData.description || '').trim();
   const initialFavicon = String(feedData.favicon_url || '').trim();
   const feedSiteUrl = String(feedData.url || '').trim();
   const initialGroupId = feedData.groupId == null ? '' : String(feedData.groupId);
-  const initialSortOrder = Number.isFinite(Number(feedData.sortOrder)) ? Math.max(0, Math.floor(Number(feedData.sortOrder))) : 0;
   const initialInterval = ensureValidIntervalValue(feedData.updateInterval || 1800);
   const initialUseProxy = feedData.useProxy === true;
   const initialNeedsTranslation = feedData.needsTranslation === true;
 
   nameInput.value = initialName;
-  descInput.value = initialDesc;
+  if (feedSiteUrl) {
+    urlEl.innerHTML = `<a href="${escapeHtml(feedSiteUrl)}" target="_blank" rel="noopener noreferrer" style="color:#0969da;text-decoration:none;word-break:break-all;">${escapeHtml(feedSiteUrl)}</a>`;
+  } else {
+    urlEl.textContent = '暂无地址';
+  }
   faviconInput.value = initialFavicon;
-  sortOrderInput.value = String(initialSortOrder);
   intervalInput.value = String(initialInterval);
   renderIntervalHint(initialInterval);
   await loadGroupsForSelect();
@@ -5007,11 +5051,9 @@ async function editFeed(feedData) {
 
   confirmBtn.addEventListener('click', async () => {
     const cleanName = String(nameInput.value || '').trim();
-    const nextDesc = String(descInput.value || '').trim();
     const nextFavicon = String(faviconInput.value || '').trim();
     const selectedGroupValue = String(groupSelect.value || '').trim();
     const nextGroupId = selectedGroupValue ? Number(selectedGroupValue) : null;
-    const nextSortOrder = Number(sortOrderInput.value);
     const nextInterval = ensureValidIntervalValue(intervalInput.value);
     const useProxyInput = dialog.querySelector('input[name="reader-feed-edit-use-proxy"]:checked');
     const nextUseProxy = useProxyInput instanceof HTMLInputElement && useProxyInput.value === '1';
@@ -5019,10 +5061,6 @@ async function editFeed(feedData) {
     const nextNeedsTranslation = needsTranslationInput instanceof HTMLInputElement && needsTranslationInput.checked;
     if (!cleanName) {
       msgEl.textContent = 'Feed 名称不能为空';
-      return;
-    }
-    if (!Number.isFinite(nextSortOrder) || nextSortOrder < 0 || nextSortOrder > 999999) {
-      msgEl.textContent = '排序须为 0～999999 的整数';
       return;
     }
     if (nextInterval < 1800) {
@@ -5038,10 +5076,8 @@ async function editFeed(feedData) {
         headers,
         body: JSON.stringify({
           name: cleanName,
-          description: nextDesc,
           favicon_url: nextFavicon || null,
           group_id: Number.isFinite(nextGroupId) ? nextGroupId : null,
-          sort_order: Math.floor(nextSortOrder),
           update_interval: nextInterval,
           use_proxy: nextUseProxy,
           needs_translation: nextNeedsTranslation,

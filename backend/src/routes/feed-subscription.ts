@@ -3253,7 +3253,7 @@ const feedSubscriptionRoutes: FastifyPluginAsync = async (fastify) => {
     const userId = await requireUserId(req, res);
     if (!userId) return;
 
-    const { feedId, feedTitle, feedUrl, faviconUrl, groupId, useProxy, needsTranslation } = req.body as {
+    const { feedId, feedTitle, feedUrl, faviconUrl, groupId, useProxy, needsTranslation, updateInterval } = req.body as {
       feedId?: number;
       feedTitle?: string;
       feedUrl?: string;
@@ -3261,6 +3261,7 @@ const feedSubscriptionRoutes: FastifyPluginAsync = async (fastify) => {
       groupId?: number | null;
       useProxy?: boolean;
       needsTranslation?: boolean;
+      updateInterval?: number;
     };
 
     try {
@@ -3334,6 +3335,15 @@ const feedSubscriptionRoutes: FastifyPluginAsync = async (fastify) => {
         });
         const nextSortOrder = (sortAgg._max.sort_order ?? -1) + 1;
 
+        let nextUpdateInterval = 1800;
+        if (updateInterval !== undefined && updateInterval !== null) {
+          const n = Number(updateInterval);
+          if (!Number.isFinite(n) || n < 60 || n > 604800) {
+            return res.status(400).send({ error: '更新间隔需在 60～604800 秒之间' });
+          }
+          nextUpdateInterval = Math.floor(n);
+        }
+
         const createdFeed = await prisma.feed.create({
           data: {
             user_id: userId,
@@ -3348,7 +3358,7 @@ const feedSubscriptionRoutes: FastifyPluginAsync = async (fastify) => {
             use_proxy: useProxy === true,
             needs_translation: needsTranslation === true,
             is_active: true,
-            update_interval: 1800,
+            update_interval: nextUpdateInterval,
             created_at: new Date(),
             updated_at: new Date(),
           },
