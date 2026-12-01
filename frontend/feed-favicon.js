@@ -48,9 +48,75 @@
     }
   }
 
+  /** 从完整网址或裸域名中提取主域名（hostname），如 www.bbc.co.uk */
+  function extractSiteHostname(input) {
+    const raw = String(input || '').trim();
+    if (!raw) return '';
+    const parsed = parseSiteUrl(raw);
+    if (parsed && parsed.hostname) return parsed.hostname.toLowerCase();
+    return raw
+      .replace(/^\/+/, '')
+      .split(/[/?#]/)[0]
+      .trim()
+      .toLowerCase()
+      .replace(/:\d+$/, '');
+  }
+
+  const FAVICON_PROVIDER_IDS = ['favicon.im', 'favicon.run'];
+
+  function normalizeFaviconProvider(provider) {
+    const id = String(provider || '').trim().toLowerCase();
+    return FAVICON_PROVIDER_IDS.includes(id) ? id : 'favicon.im';
+  }
+
+  /** 按国内 Favicon 服务拼接图标地址 */
+  function buildDomesticFaviconUrl(provider, domainOrUrl) {
+    const host = extractSiteHostname(domainOrUrl);
+    if (!host) return '';
+    const providerId = normalizeFaviconProvider(provider);
+    if (providerId === 'favicon.run') {
+      return `https://favicon.run/favicon?domain=${encodeURIComponent(host)}&sz=256`;
+    }
+    return `https://a.favicon.im/${host}`;
+  }
+
+  function detectFaviconProviderFromUrl(faviconUrl) {
+    const raw = String(faviconUrl || '').trim();
+    if (!raw) return 'favicon.im';
+    try {
+      const u = new URL(raw);
+      const host = u.hostname.toLowerCase();
+      if (host === 'favicon.run' || host.endsWith('.favicon.run')) return 'favicon.run';
+      if (host === 'a.favicon.im' || host === 'favicon.im' || host.endsWith('.favicon.im')) {
+        return 'favicon.im';
+      }
+    } catch {
+      // ignore
+    }
+    return 'favicon.im';
+  }
+
+  function extractDomainFromFaviconUrl(faviconUrl) {
+    const raw = String(faviconUrl || '').trim();
+    if (!raw) return '';
+    try {
+      const u = new URL(raw);
+      const host = u.hostname.toLowerCase();
+      if (host === 'a.favicon.im' || host === 'favicon.im' || host.endsWith('.favicon.im')) {
+        return decodeURIComponent(u.pathname.replace(/^\/+/, '').split('/')[0] || '').toLowerCase();
+      }
+      if (host === 'favicon.run' || host.endsWith('.favicon.run')) {
+        return String(u.searchParams.get('domain') || '').trim().toLowerCase();
+      }
+    } catch {
+      // ignore
+    }
+    return '';
+  }
+
   /**
    * 按优先级构造第三方 Favicon API 地址：
-   * 1) 0x3  2) 牛三维  3) 境外站点再试 Google
+   * 1) favicon.im  2) favicon.run  3) 0x3  4) 牛三维  5) 境外站点再试 Google
    */
   function buildApiFaviconUrls(feedUrl) {
     const u = parseSiteUrl(feedUrl);
@@ -58,13 +124,15 @@
     const host = u.hostname;
     const siteUrl = `${u.protocol}//${u.hostname}`;
     const list = [
+      buildDomesticFaviconUrl('favicon.im', host),
+      buildDomesticFaviconUrl('favicon.run', host),
       `https://0x3.com/icon?host=${encodeURIComponent(host)}`,
       `https://ico.n3v.cn/get.php?url=${encodeURIComponent(siteUrl)}`,
     ];
     if (!isDomesticHost(host)) {
       list.push(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64`);
     }
-    return list;
+    return list.filter(Boolean);
   }
 
   function probeFaviconUrl(faviconUrl) {
@@ -189,6 +257,12 @@
   global.FeedFavicon = {
     faviconUrlFromSite,
     isDomesticHost,
+    extractSiteHostname,
+    normalizeFaviconProvider,
+    buildDomesticFaviconUrl,
+    detectFaviconProviderFromUrl,
+    extractDomainFromFaviconUrl,
+    FAVICON_PROVIDER_IDS,
     buildApiFaviconUrls,
     probeFaviconUrl,
     findFaviconFromHtml,

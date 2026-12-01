@@ -3787,6 +3787,140 @@ function getFeedSiteRootUrl(feedUrl) {
   }
 }
 
+function extractFaviconSiteHostname(input) {
+  if (window.FeedFavicon && typeof window.FeedFavicon.extractSiteHostname === 'function') {
+    return window.FeedFavicon.extractSiteHostname(input);
+  }
+  const raw = String(input || '').trim();
+  if (!raw) return '';
+  try {
+    const withProtocol = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+    return new URL(withProtocol).hostname.toLowerCase();
+  } catch {
+    return raw.replace(/^\/+/, '').split(/[/?#]/)[0].trim().toLowerCase();
+  }
+}
+
+function buildDomesticFaviconUrl(provider, domainOrUrl) {
+  if (window.FeedFavicon && typeof window.FeedFavicon.buildDomesticFaviconUrl === 'function') {
+    return window.FeedFavicon.buildDomesticFaviconUrl(provider, domainOrUrl);
+  }
+  const host = extractFaviconSiteHostname(domainOrUrl);
+  if (!host) return '';
+  if (String(provider || '').trim().toLowerCase() === 'favicon.run') {
+    return `https://favicon.run/favicon?domain=${encodeURIComponent(host)}&sz=256`;
+  }
+  return `https://a.favicon.im/${host}`;
+}
+
+function detectFaviconProviderFromUrl(faviconUrl) {
+  if (window.FeedFavicon && typeof window.FeedFavicon.detectFaviconProviderFromUrl === 'function') {
+    return window.FeedFavicon.detectFaviconProviderFromUrl(faviconUrl);
+  }
+  return 'favicon.im';
+}
+
+function extractDomainFromFaviconUrl(faviconUrl) {
+  if (window.FeedFavicon && typeof window.FeedFavicon.extractDomainFromFaviconUrl === 'function') {
+    return window.FeedFavicon.extractDomainFromFaviconUrl(faviconUrl);
+  }
+  return '';
+}
+
+/** 添加/修改 Feed 弹窗共用：主域名 + 国内 Favicon 服务下拉 */
+function buildFaviconServiceFieldsHtml(prefix) {
+  const domainId = `${prefix}-favicon-domain`;
+  const providerId = `${prefix}-favicon-provider`;
+  const faviconId = `${prefix}-favicon-input`;
+  return `
+    <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">网站主域名</label>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <input id="${domainId}" type="text" placeholder="如 www.bbc.co.uk，也可粘贴完整网址" style="flex:1;min-width:0;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;">
+      <select id="${providerId}" title="Favicon 服务" style="flex:0 0 138px;height:34px;padding:0 8px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;background:#fff;">
+        <option value="favicon.im">favicon.im</option>
+        <option value="favicon.run">favicon.run</option>
+      </select>
+    </div>
+    <p style="margin:4px 0 0;font-size:12px;color:#7a8794;">填好域名后自动生成下方 Favicon 链接；完整网址会自动提取主域名</p>
+    <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">Favicon 地址</label>
+    <input id="${faviconId}" type="url" placeholder="根据域名与服务自动生成，也可手动修改" style="width:100%;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;">
+  `;
+}
+
+function bindFaviconServiceFields({ domainInput, providerSelect, faviconInput, seedUrl = '', existingFaviconUrl = '' } = {}) {
+  if (
+    !(domainInput instanceof HTMLInputElement) ||
+    !(providerSelect instanceof HTMLSelectElement) ||
+    !(faviconInput instanceof HTMLInputElement)
+  ) {
+    return { syncFromSeedUrl() {} };
+  }
+
+  let autoSyncedFavicon = '';
+
+  function syncFaviconUrl({ force = false } = {}) {
+    const host = extractFaviconSiteHostname(domainInput.value);
+    if (!host) {
+      if (force || !faviconInput.value.trim() || faviconInput.value.trim() === autoSyncedFavicon) {
+        faviconInput.value = '';
+        autoSyncedFavicon = '';
+      }
+      return '';
+    }
+    const nextUrl = buildDomesticFaviconUrl(providerSelect.value, host);
+    const current = faviconInput.value.trim();
+    if (force || !current || current === autoSyncedFavicon) {
+      faviconInput.value = nextUrl;
+      autoSyncedFavicon = nextUrl;
+    }
+    return nextUrl;
+  }
+
+  function normalizeDomainField() {
+    const host = extractFaviconSiteHostname(domainInput.value);
+    if (host) domainInput.value = host;
+    return host;
+  }
+
+  function syncFromSeedUrl(url, { forceDomain = false, forceFavicon = false } = {}) {
+    const host = extractFaviconSiteHostname(url);
+    if (!host) return;
+    if (forceDomain || !domainInput.value.trim()) {
+      domainInput.value = host;
+    }
+    syncFaviconUrl({ force: forceFavicon || !faviconInput.value.trim() });
+  }
+
+  const fromFaviconDomain = extractDomainFromFaviconUrl(existingFaviconUrl);
+  const fromSeedHost = extractFaviconSiteHostname(seedUrl);
+  const initialDomain = fromFaviconDomain || fromSeedHost;
+  if (initialDomain) domainInput.value = initialDomain;
+
+  const detectedProvider = detectFaviconProviderFromUrl(existingFaviconUrl);
+  providerSelect.value = detectedProvider;
+
+  const existing = String(existingFaviconUrl || '').trim();
+  if (existing) {
+    faviconInput.value = existing;
+    autoSyncedFavicon = existing;
+  } else if (initialDomain) {
+    syncFaviconUrl({ force: true });
+  }
+
+  domainInput.addEventListener('input', () => {
+    syncFaviconUrl();
+  });
+  domainInput.addEventListener('blur', () => {
+    normalizeDomainField();
+    syncFaviconUrl({ force: true });
+  });
+  providerSelect.addEventListener('change', () => {
+    syncFaviconUrl({ force: true });
+  });
+
+  return { syncFromSeedUrl, syncFaviconUrl, normalizeDomainField };
+}
+
 function findFaviconFromHtml(html, baseUrl) {
   if (window.FeedFavicon && typeof window.FeedFavicon.findFaviconFromHtml === 'function') {
     return window.FeedFavicon.findFaviconFromHtml(html, baseUrl);
@@ -3864,8 +3998,7 @@ function openAddFeedDialog() {
     <input id="reader-feed-url-input" type="url" placeholder="https://example.com/rss.xml" style="width:100%;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;">
     <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">Feed 标题</label>
     <input id="reader-feed-title-input" type="text" placeholder="自动解析后可手动修改" style="width:100%;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;">
-    <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">Favicon 地址</label>
-    <input id="reader-feed-favicon-input" type="url" placeholder="优先图标服务自动获取，可手动修改" style="width:100%;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;">
+    ${buildFaviconServiceFieldsHtml('reader-feed')}
     <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">选择分组</label>
     <div style="display:flex;gap:8px;align-items:center;">
       <select id="reader-feed-group-select" style="flex:1;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;background:#fff;">
@@ -3909,6 +4042,8 @@ function openAddFeedDialog() {
 
   const urlInput = dialog.querySelector('#reader-feed-url-input');
   const titleInput = dialog.querySelector('#reader-feed-title-input');
+  const faviconDomainInput = dialog.querySelector('#reader-feed-favicon-domain');
+  const faviconProviderSelect = dialog.querySelector('#reader-feed-favicon-provider');
   const faviconInput = dialog.querySelector('#reader-feed-favicon-input');
   const groupSelect = dialog.querySelector('#reader-feed-group-select');
   const addGroupBtn = dialog.querySelector('button[data-act="add-group"]');
@@ -3922,6 +4057,8 @@ function openAddFeedDialog() {
   if (
     !(urlInput instanceof HTMLInputElement) ||
     !(titleInput instanceof HTMLInputElement) ||
+    !(faviconDomainInput instanceof HTMLInputElement) ||
+    !(faviconProviderSelect instanceof HTMLSelectElement) ||
     !(faviconInput instanceof HTMLInputElement) ||
     !(groupSelect instanceof HTMLSelectElement) ||
     !(addGroupBtn instanceof HTMLButtonElement) ||
@@ -3935,6 +4072,12 @@ function openAddFeedDialog() {
     if (mask.parentNode) mask.parentNode.removeChild(mask);
     return;
   }
+
+  const faviconFields = bindFaviconServiceFields({
+    domainInput: faviconDomainInput,
+    providerSelect: faviconProviderSelect,
+    faviconInput,
+  });
 
   function renderIntervalHint(rawValue) {
     const value = ensureValidIntervalValue(rawValue);
@@ -4013,34 +4156,12 @@ function openAddFeedDialog() {
     }
   }
 
-  async function autoFillFaviconByFeedUrl(feedUrl) {
-    if (!feedUrl || faviconInput.value.trim()) return;
-    const siteRootUrl = getFeedSiteRootUrl(feedUrl);
-    if (!siteRootUrl) return;
-    if (!window.FeedFavicon || typeof window.FeedFavicon.resolveFaviconUrl !== 'function') {
-      msgEl.textContent = 'favicon 模块未加载，请手动填写';
-      return;
-    }
-    msgEl.textContent = '正在获取网站 favicon...';
-    try {
-      const signal = feedTitleAutoFillController ? feedTitleAutoFillController.signal : undefined;
-      const result = await window.FeedFavicon.resolveFaviconUrl(feedUrl, {
-        signal,
-        fetchHtml: (url) => fetchSiteHtmlForFavicon(url, signal),
-      });
-      if (result.url && !faviconInput.value.trim()) {
-        faviconInput.value = result.url;
-        msgEl.textContent =
-          result.source === 'html'
-            ? '已从网页源码解析 favicon，可继续修改'
-            : '已自动获取 favicon，可继续修改';
-      } else if (!faviconInput.value.trim()) {
-        msgEl.textContent = '未获取到 favicon，请手动填写';
-      }
-    } catch (error) {
-      if (error && error.name === 'AbortError') return;
-      if (!faviconInput.value.trim()) msgEl.textContent = 'favicon 自动获取失败，可手动填写';
-    }
+  function autoFillFaviconByFeedUrl(feedUrl) {
+    if (!feedUrl) return;
+    faviconFields.syncFromSeedUrl(feedUrl, {
+      forceDomain: !faviconDomainInput.value.trim(),
+      forceFavicon: !faviconInput.value.trim(),
+    });
   }
 
   async function loadGroupsForSelect(selectedGroupId) {
@@ -4198,10 +4319,11 @@ function openAddFeedDialog() {
       confirmBtn.style.display = '';
       return;
     }
+    autoFillFaviconByFeedUrl(feedUrl);
     feedTitleAutoFillTimer = setTimeout(() => {
       checkSourceForUrl(feedUrl).then(() => {
         if (lastCheckSourceMatch === 'none') {
-          autoFillTitleByFeedUrl(feedUrl).then(() => autoFillFaviconByFeedUrl(feedUrl));
+          autoFillTitleByFeedUrl(feedUrl);
         }
       });
     }, 500);
@@ -4940,11 +5062,7 @@ async function editFeed(feedData) {
     <input id="reader-feed-edit-name" type="text" style="width:100%;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;">
     <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">Feed 地址</label>
     <div id="reader-feed-edit-url" style="width:100%;min-height:34px;padding:8px 10px;border:1px solid #e4eaf0;border-radius:6px;box-sizing:border-box;background:#f8fbfe;color:#1f3344;font-size:13px;line-height:1.4;word-break:break-all;"></div>
-    <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">Favicon 地址</label>
-    <div style="display:flex;gap:8px;align-items:center;">
-      <input id="reader-feed-edit-favicon" type="url" placeholder="https://example.com/favicon.ico" style="flex:1;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;">
-      <button type="button" id="reader-feed-edit-favicon-fetch" style="flex-shrink:0;height:34px;padding:0 12px;border:1px solid #d0d7de;background:#fff;color:#1f3344;border-radius:6px;cursor:pointer;white-space:nowrap;">自动获取</button>
-    </div>
+    ${buildFaviconServiceFieldsHtml('reader-feed-edit')}
     <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">登录 Cookie</label>
     <select id="reader-feed-edit-cookie" style="width:100%;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;background:#fff;">
       <option value="">不修改当前 Cookie</option>
@@ -4990,8 +5108,9 @@ async function editFeed(feedData) {
 
   const nameInput = dialog.querySelector('#reader-feed-edit-name');
   const urlEl = dialog.querySelector('#reader-feed-edit-url');
-  const faviconInput = dialog.querySelector('#reader-feed-edit-favicon');
-  const faviconFetchBtn = dialog.querySelector('#reader-feed-edit-favicon-fetch');
+  const faviconDomainInput = dialog.querySelector('#reader-feed-edit-favicon-domain');
+  const faviconProviderSelect = dialog.querySelector('#reader-feed-edit-favicon-provider');
+  const faviconInput = dialog.querySelector('#reader-feed-edit-favicon-input');
   const cookieSelect = dialog.querySelector('#reader-feed-edit-cookie');
   const cookieHintEl = dialog.querySelector('#reader-feed-edit-cookie-hint');
   const groupSelect = dialog.querySelector('#reader-feed-edit-group');
@@ -5004,8 +5123,9 @@ async function editFeed(feedData) {
   if (
     !(nameInput instanceof HTMLInputElement) ||
     !(urlEl instanceof HTMLElement) ||
+    !(faviconDomainInput instanceof HTMLInputElement) ||
+    !(faviconProviderSelect instanceof HTMLSelectElement) ||
     !(faviconInput instanceof HTMLInputElement) ||
-    !(faviconFetchBtn instanceof HTMLButtonElement) ||
     !(cookieSelect instanceof HTMLSelectElement) ||
     !(cookieHintEl instanceof HTMLElement) ||
     !(groupSelect instanceof HTMLSelectElement) ||
@@ -5078,7 +5198,13 @@ async function editFeed(feedData) {
   } else {
     urlEl.textContent = '暂无地址';
   }
-  faviconInput.value = initialFavicon;
+  bindFaviconServiceFields({
+    domainInput: faviconDomainInput,
+    providerSelect: faviconProviderSelect,
+    faviconInput,
+    seedUrl: feedSiteUrl,
+    existingFaviconUrl: initialFavicon,
+  });
   cookieSelect.innerHTML = '<option value="">不修改当前 Cookie</option><option value="__clear__">清除 Cookie</option>';
   savedCookies.forEach((item) => {
     const option = document.createElement('option');
@@ -5104,38 +5230,6 @@ async function editFeed(feedData) {
   if (needsTranslationEl instanceof HTMLInputElement) {
     needsTranslationEl.checked = initialNeedsTranslation;
   }
-
-  faviconFetchBtn.addEventListener('click', async () => {
-    if (!feedSiteUrl) {
-      msgEl.textContent = '无法从 Feed 地址解析网站域名，请手动填写';
-      return;
-    }
-    if (!window.FeedFavicon || typeof window.FeedFavicon.resolveFaviconUrl !== 'function') {
-      msgEl.textContent = 'favicon 模块未加载，请手动填写';
-      return;
-    }
-    faviconFetchBtn.disabled = true;
-    faviconFetchBtn.textContent = '获取中…';
-    msgEl.textContent = '正在按优先级获取 favicon（0x3 → 牛三维 → Google/源码）…';
-    try {
-      const result = await window.FeedFavicon.resolveFaviconUrl(feedSiteUrl, {
-        fetchHtml: (url) => fetchSiteHtmlForFavicon(url),
-      });
-      if (result.url) {
-        faviconInput.value = result.url;
-        msgEl.textContent =
-          result.source === 'html'
-            ? '已从网页源码解析 favicon'
-            : '已通过图标服务获取 favicon';
-      } else {
-        msgEl.textContent = '未能获取 favicon，请手动填写';
-      }
-    } catch (error) {
-      msgEl.textContent = error?.message || 'favicon 获取失败，请手动填写';
-    }
-    faviconFetchBtn.disabled = false;
-    faviconFetchBtn.textContent = '自动获取';
-  });
 
   let vipPromptLock = false;
   intervalInput.addEventListener('input', async () => {
