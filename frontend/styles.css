@@ -1801,7 +1801,7 @@ body.article-reader-page {
 
 .article-reader-group-context-menu {
   position: fixed;
-  min-width: 110px;
+  min-width: 130px;
   background: #fff;
   border: 1px solid #d8e1ea;
   border-radius: 8px;
@@ -1889,6 +1889,9 @@ body.article-reader-page {
 }
 
 .article-reader-group-context-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: 100%;
   border: none;
   background: transparent;
@@ -1898,6 +1901,22 @@ body.article-reader-page {
   border-radius: 6px;
   padding: 0.4rem 0.5rem;
   cursor: pointer;
+  white-space: nowrap;
+}
+
+.article-reader-group-context-item .nav-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: inherit;
+}
+
+.article-reader-group-context-item .nav-icon svg {
+  width: 14px;
+  height: 14px;
 }
 
 .article-reader-group-context-item:hover {

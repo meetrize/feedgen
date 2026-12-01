@@ -4328,14 +4328,31 @@ function openGroupContextMenu(clientX, clientY, groupId, groupName, groupIcon) {
   menu.style.top = `${Math.min(clientY, maxTop)}px`;
 }
 
+function feedContextMenuItemMarkup(action, label, icon, { danger = false, hidden = false } = {}) {
+  const classes = ['article-reader-group-context-item'];
+  if (danger) classes.push('danger');
+  if (hidden) classes.push('hidden');
+  return `<button type="button" class="${classes.join(' ')}" data-action="${action}"><span class="nav-icon"><i data-lucide="${icon}"></i></span><span data-menu-label>${label}</span></button>`;
+}
+
+function setContextMenuItemLabel(btn, text) {
+  if (!(btn instanceof HTMLElement)) return;
+  const label = btn.querySelector('[data-menu-label]');
+  if (label) {
+    label.textContent = text;
+    return;
+  }
+  btn.textContent = text;
+}
+
 function ensureFeedContextMenu() {
   let menu = document.getElementById('article-reader-feed-context-menu');
   if (
     menu &&
-    menu.querySelector('[data-action="move-up"]') &&
-    menu.querySelector('[data-action="pin-top"]') &&
-    menu.querySelector('[data-action="translate"]') &&
-    menu.querySelector('[data-action="toggle-original"]')
+    menu.querySelector('[data-action="move-up"] [data-lucide]') &&
+    menu.querySelector('[data-action="pin-top"] [data-lucide]') &&
+    menu.querySelector('[data-action="translate"] [data-lucide]') &&
+    menu.querySelector('[data-action="toggle-original"] [data-lucide]')
   ) {
     return menu;
   }
@@ -4343,23 +4360,25 @@ function ensureFeedContextMenu() {
   menu = document.createElement('div');
   menu.id = 'article-reader-feed-context-menu';
   menu.className = 'article-reader-group-context-menu hidden';
-  menu.innerHTML = `
-    <button type="button" class="article-reader-group-context-item" data-action="pin-top">置顶</button>
-    <button type="button" class="article-reader-group-context-item" data-action="move-up">上移一位</button>
-    <button type="button" class="article-reader-group-context-item" data-action="move-down">下移一位</button>
-    <button type="button" class="article-reader-group-context-item" data-action="info">查看信息</button>
-    <button type="button" class="article-reader-group-context-item" data-action="crawl">开始爬取</button>
-    <button type="button" class="article-reader-group-context-item hidden" data-action="translate">执行翻译</button>
-    <button type="button" class="article-reader-group-context-item hidden" data-action="toggle-original">显示原文</button>
-    <button type="button" class="article-reader-group-context-item" data-action="rename">修改</button>
-    <button type="button" class="article-reader-group-context-item danger" data-action="delete">删除</button>
-  `;
+  menu.innerHTML = [
+    feedContextMenuItemMarkup('pin-top', '置顶', 'pin'),
+    feedContextMenuItemMarkup('move-up', '上移一位', 'arrow-up'),
+    feedContextMenuItemMarkup('move-down', '下移一位', 'arrow-down'),
+    feedContextMenuItemMarkup('info', '查看信息', 'info'),
+    feedContextMenuItemMarkup('crawl', '开始爬取', 'radar'),
+    feedContextMenuItemMarkup('translate', '执行翻译', 'languages', { hidden: true }),
+    feedContextMenuItemMarkup('toggle-original', '显示原文', 'file-text', { hidden: true }),
+    feedContextMenuItemMarkup('rename', '修改', 'pencil'),
+    feedContextMenuItemMarkup('delete', '删除', 'trash-2', { danger: true }),
+  ].join('');
   document.body.appendChild(menu);
 
   menu.addEventListener('click', async (event) => {
     const target = event.target;
-    if (!(target instanceof HTMLElement)) return;
-    const action = target.getAttribute('data-action');
+    if (!(target instanceof Element)) return;
+    const actionBtn = target.closest('[data-action]');
+    if (!(actionBtn instanceof HTMLElement) || !menu.contains(actionBtn)) return;
+    const action = actionBtn.getAttribute('data-action');
     if (!action || !contextMenuFeed) return;
     const selectedFeed = { ...contextMenuFeed };
     closeFeedContextMenu();
@@ -4411,11 +4430,14 @@ function syncFeedContextMenuTranslationState(feedData) {
   if (translateBtn instanceof HTMLButtonElement) {
     translateBtn.classList.toggle('hidden', !showTranslationActions);
     translateBtn.disabled = false;
-    translateBtn.textContent = '执行翻译';
+    setContextMenuItemLabel(translateBtn, '执行翻译');
   }
   if (toggleBtn instanceof HTMLButtonElement) {
     toggleBtn.classList.toggle('hidden', !showTranslationActions);
-    toggleBtn.textContent = isFeedShowingOriginal(feedData.id) ? '显示中文' : '显示原文';
+    setContextMenuItemLabel(
+      toggleBtn,
+      isFeedShowingOriginal(feedData.id) ? '显示中文' : '显示原文'
+    );
   }
 }
 
@@ -4740,6 +4762,11 @@ function openFeedContextMenu(clientX, clientY, feedData) {
   contextMenuFeed = { ...feedData };
   syncFeedContextMenuMoveState(feedData.id);
   syncFeedContextMenuTranslationState(feedData);
+  if (typeof window.refreshLucideIcons === 'function') {
+    window.refreshLucideIcons();
+  } else if (window.lucide && typeof window.lucide.createIcons === 'function') {
+    window.lucide.createIcons({ nodes: [menu] });
+  }
   menu.classList.remove('hidden');
   const maxLeft = Math.max(8, window.innerWidth - menu.offsetWidth - 8);
   const maxTop = Math.max(8, window.innerHeight - menu.offsetHeight - 8);
@@ -5126,9 +5153,6 @@ async function editFeed(feedData) {
   });
 
   cancelBtn.addEventListener('click', closeDialog);
-  mask.addEventListener('click', (event) => {
-    if (event.target === mask) closeDialog();
-  });
 
   confirmBtn.addEventListener('click', async () => {
     const cleanName = String(nameInput.value || '').trim();
