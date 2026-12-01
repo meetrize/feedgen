@@ -1,7 +1,7 @@
 import axios from 'axios';
 
 import { withAxiosProxy } from '../proxyConfig';
-import { coercePubDateForDb } from '../../utils/pubDate';
+import { normalizeJsonDateFormat, parseJsonFeedDate } from './dateParse';
 import { asString, getByPath } from './jsonPath';
 import {
   normalizeJsonFeedRules,
@@ -127,9 +127,10 @@ export function mapItemsFromPayload(
       ? asString(getByPath(item, relativePath(rules.fields.thumbnail)))
       : '';
     const dateRaw = rules.fields.date
-      ? asString(getByPath(item, relativePath(rules.fields.date)))
-      : '';
-    const pub = dateRaw ? coercePubDateForDb(dateRaw) : undefined;
+      ? getByPath(item, relativePath(rules.fields.date))
+      : undefined;
+    const dateFormat = normalizeJsonDateFormat(rules.transforms?.dateFormat);
+    const pub = dateRaw != null && dateRaw !== '' ? parseJsonFeedDate(dateRaw, dateFormat) : undefined;
 
     articles.push({
       title,

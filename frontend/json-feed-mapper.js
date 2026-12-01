@@ -54,6 +54,7 @@
     const urlTemplate = $('map-urlTemplate').value.trim();
     const description = $('map-description').value.trim();
     const date = $('map-date').value.trim();
+    const dateFormat = String($('map-dateFormat')?.value || 'auto').trim() || 'auto';
     const externalId = $('map-externalId').value.trim();
     const author = $('map-author').value.trim();
     const thumbnail = $('map-thumbnail').value.trim();
@@ -81,6 +82,10 @@
       version: 1,
       listPath,
       fields,
+      transforms: {
+        ...(base.transforms || {}),
+        dateFormat,
+      },
       request: {
         ...(base.request || {}),
         method: 'GET',
@@ -100,6 +105,8 @@
     $('map-urlTemplate').value = f.urlTemplate || '';
     $('map-description').value = f.description || '';
     $('map-date').value = f.date || '';
+    const df = rules.transforms?.dateFormat || 'auto';
+    if ($('map-dateFormat')) $('map-dateFormat').value = df;
     $('map-externalId').value = f.externalId || '';
     $('map-author').value = f.author || '';
     $('map-thumbnail').value = f.thumbnail || '';

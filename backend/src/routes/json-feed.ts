@@ -100,6 +100,13 @@ export async function jsonFeedRoutes(fastify: FastifyInstance) {
         listPath: rules.listPath && rules.listPath !== '$' ? rules.listPath : suggestedListPath,
         fields: mergedFields,
       };
+      const suggestedDateFormat = (suggestedFields as { dateFormat?: string }).dateFormat;
+      if (suggestedDateFormat && !rules.transforms?.dateFormat) {
+        mergedRules.transforms = {
+          ...(mergedRules.transforms || {}),
+          dateFormat: suggestedDateFormat as any,
+        };
+      }
 
       let articles: ReturnType<typeof mapItemsFromPayload>['articles'] = [];
       let parseError: string | null = null;

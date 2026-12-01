@@ -108,7 +108,36 @@ function redirectToLogin() {
   localStorage.removeItem('anonymousUserToken');
   localStorage.removeItem('anonymousUserId');
   localStorage.removeItem('anonymousUsername');
+  localStorage.removeItem('anonymousIsAdmin');
   window.location.href = 'login.html';
+}
+
+/** 当前登录用户是否管理员（可任意设置更新间隔等） */
+function isCurrentUserAdmin() {
+  try {
+    if (localStorage.getItem('anonymousIsAdmin') === '1') return true;
+    const username = String(localStorage.getItem('anonymousUsername') || '')
+      .trim()
+      .toLowerCase();
+    if (username === 'admin') return true;
+    const token = localStorage.getItem('anonymousUserToken');
+    if (!token) return false;
+    const parts = token.split('.');
+    if (parts.length !== 3) return false;
+    let b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4 !== 0) b64 += '=';
+    const payload = JSON.parse(atob(b64));
+    if (payload?.is_admin === true) {
+      localStorage.setItem('anonymousIsAdmin', '1');
+      return true;
+    }
+    const jwtName = String(payload?.username || '')
+      .trim()
+      .toLowerCase();
+    return jwtName === 'admin';
+  } catch {
+    return false;
+  }
 }
 
 function saveSidebarSelection() {
@@ -5306,7 +5335,7 @@ async function editFeed(feedData) {
     </label>
     <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">更新间隔</label>
     <div style="position:relative;padding-top:24px;">
-      <div style="position:absolute;left:0;top:0;font-size:12px;color:#0969da;font-weight:600;">VIP 专享（&lt;1800 秒）</div>
+      <div id="reader-feed-edit-interval-hint" style="position:absolute;left:0;top:0;font-size:12px;color:#0969da;font-weight:600;">VIP 专享（&lt;1800 秒）</div>
       <input id="reader-feed-edit-interval" type="range" min="60" max="7200" step="60" value="1800" style="width:100%;accent-color:#1f6feb;">
       <div style="display:flex;justify-content:space-between;margin-top:4px;font-size:12px;color:#7a8794;">
         <span>60 秒</span>
@@ -5383,12 +5412,24 @@ async function editFeed(feedData) {
     }
   }
 
+  const allowAnyInterval = isCurrentUserAdmin();
+  const intervalHintEl = dialog.querySelector('#reader-feed-edit-interval-hint');
+  if (intervalHintEl instanceof HTMLElement) {
+    if (allowAnyInterval) {
+      intervalHintEl.textContent = '管理员可任意设置更新间隔';
+      intervalHintEl.style.color = '#1a7f37';
+    } else {
+      intervalHintEl.textContent = 'VIP 专享（<1800 秒）';
+    }
+  }
+
   function renderIntervalHint(rawValue) {
     const value = ensureValidIntervalValue(rawValue);
     intervalInput.value = String(value);
     intervalValueEl.textContent = `${value} 秒`;
     const vipPercent = getVipTrackPercent(Math.min(1800, value), Number(intervalInput.min), Number(intervalInput.max));
     vipTrackEl.style.width = `${vipPercent}%`;
+    vipTrackEl.style.display = allowAnyInterval ? 'none' : '';
   }
 
   const initialName = String(feedData.title || '').trim();
@@ -5452,6 +5493,7 @@ async function editFeed(feedData) {
   let vipPromptLock = false;
   intervalInput.addEventListener('input', async () => {
     renderIntervalHint(intervalInput.value);
+    if (allowAnyInterval) return;
     const intervalValue = ensureValidIntervalValue(intervalInput.value);
     if (intervalValue >= 1800 || vipPromptLock) return;
     vipPromptLock = true;
@@ -5492,7 +5534,7 @@ async function editFeed(feedData) {
       msgEl.textContent = 'Feed 名称不能为空';
       return;
     }
-    if (nextInterval < 1800) {
+    if (!allowAnyInterval && nextInterval < 1800) {
       msgEl.textContent = '小于 1800 秒的更新间隔为高级会员专享';
       return;
     }
@@ -5842,6 +5884,7 @@ function updateTopNavUserInfo() {
       localStorage.removeItem('anonymousUserToken');
       localStorage.removeItem('anonymousUserId');
       localStorage.removeItem('anonymousUsername');
+      localStorage.removeItem('anonymousIsAdmin');
       localStorage.removeItem('feedgen_auto_login');
       window.location.href = 'login.html';
     });

@@ -1,10 +1,13 @@
+import { suggestDateFormatFromSample, type JsonDateFormat } from './dateParse';
 import { asString, getByPath } from './jsonPath';
 import type { JsonFeedFieldPaths } from './types';
 
-const TITLE_KEYS = /^(title|name|headline|subject|bt|newsTitle)$/i;
-const DESC_KEYS = /^(summary|desc|description|content|digest|abstract|brief|intro)$/i;
-const URL_KEYS = /^(url|link|href|pcUrl|mobileUrl|shareUrl|detailUrl|newsUrl)$/i;
-const DATE_KEYS = /^(showTime|pubDate|publishTime|published|time|date|ctime|createTime|updateTime)$/i;
+const TITLE_KEYS = /^(title|name|headline|subject|bt|newsTitle|highlight_title)$/i;
+const DESC_KEYS =
+  /^(summary|desc|description|content_text|contentText|content|digest|abstract|brief|intro)$/i;
+const URL_KEYS = /^(url|uri|link|href|pcUrl|mobileUrl|shareUrl|detailUrl|newsUrl)$/i;
+const DATE_KEYS =
+  /^(display_time|displayTime|showTime|pubDate|publishTime|published_at|published|timestamp|time|date|ctime|createTime|updateTime|created_at)$/i;
 const ID_KEYS = /^(code|id|newsId|articleId|uuid|guid|uniqueId)$/i;
 const AUTHOR_KEYS = /^(author|source|media|mediaName)$/i;
 const THUMB_KEYS = /^(image|img|thumbnail|thumb|pic|cover|coverUrl)$/i;
@@ -57,22 +60,31 @@ function findKeyInSample(sample: Record<string, unknown>, re: RegExp): string | 
   return undefined;
 }
 
-export function suggestFieldPaths(root: unknown, listPath: string): Partial<JsonFeedFieldPaths> {
+export function suggestFieldPaths(
+  root: unknown,
+  listPath: string,
+): Partial<JsonFeedFieldPaths> & { dateFormat?: JsonDateFormat } {
   const list = getByPath(root, listPath);
   if (!Array.isArray(list) || !list.length) return {};
   const first = list.find((x) => x && typeof x === 'object' && !Array.isArray(x));
   if (!first || typeof first !== 'object') return {};
   const sample = first as Record<string, unknown>;
 
-  const fields: Partial<JsonFeedFieldPaths> = {};
+  const fields: Partial<JsonFeedFieldPaths> & { dateFormat?: JsonDateFormat } = {};
   const title = findKeyInSample(sample, TITLE_KEYS);
   if (title) fields.title = title;
   const description = findKeyInSample(sample, DESC_KEYS);
   if (description) fields.description = description;
   const url = findKeyInSample(sample, URL_KEYS);
-  if (url && asString(sample[url]).startsWith('http')) fields.url = url;
+  if (url) {
+    const uv = asString(sample[url]);
+    if (uv.startsWith('http') || uv.startsWith('/')) fields.url = url;
+  }
   const date = findKeyInSample(sample, DATE_KEYS);
-  if (date) fields.date = date;
+  if (date) {
+    fields.date = date;
+    fields.dateFormat = suggestDateFormatFromSample(sample[date]);
+  }
   const externalId = findKeyInSample(sample, ID_KEYS);
   if (externalId) fields.externalId = externalId;
   const author = findKeyInSample(sample, AUTHOR_KEYS);

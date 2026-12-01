@@ -64,6 +64,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       localStorage.setItem('anonymousUserToken', data.token);
       localStorage.setItem('anonymousUserId', String(data.user.id));
       localStorage.setItem(ANON_USERNAME_KEY, data.user.username || username);
+      localStorage.setItem('anonymousIsAdmin', data.user?.is_admin ? '1' : '0');
 
       if (remember) {
         localStorage.setItem(REMEMBER_LOGIN_KEY, JSON.stringify({ username, password }));

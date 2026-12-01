@@ -1,5 +1,9 @@
 /** JSON API 订阅规则（存于 Feed.selector_rules，kind=json） */
 
+import { normalizeJsonDateFormat, type JsonDateFormat } from './dateParse';
+
+export type { JsonDateFormat };
+
 export type JsonQueryParamMode = 'fixed' | 'now' | 'fromResponse';
 
 export type JsonQueryParam = {
@@ -38,7 +42,8 @@ export type JsonFeedRules = {
   listPath: string;
   fields: JsonFeedFieldPaths;
   transforms?: {
-    dateFormat?: string;
+    /** auto | unix(秒) | unix_ms | iso */
+    dateFormat?: JsonDateFormat;
   };
   pagination?: {
     enabled: boolean;
@@ -114,7 +119,10 @@ export function normalizeJsonFeedRules(raw: unknown): JsonFeedRules | null {
         : { enabled: false, maxPages: 1 },
   };
   if (raw.transforms && typeof raw.transforms === 'object') {
-    out.transforms = raw.transforms;
+    const t = raw.transforms as { dateFormat?: unknown };
+    out.transforms = {
+      dateFormat: normalizeJsonDateFormat(t.dateFormat),
+    };
   }
   if (raw.state && typeof raw.state === 'object') {
     out.state = { ...raw.state };

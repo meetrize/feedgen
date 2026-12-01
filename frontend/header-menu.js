@@ -371,6 +371,7 @@
             localStorage.removeItem('anonymousUserToken');
             localStorage.removeItem('anonymousUserId');
             localStorage.removeItem('anonymousUsername');
+            localStorage.removeItem('anonymousIsAdmin');
             localStorage.removeItem('feedgen_auto_login');
             window.location.href = 'login.html';
           });

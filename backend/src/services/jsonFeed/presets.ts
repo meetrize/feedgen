@@ -49,7 +49,45 @@ export const EASTMONEY_FAST_NEWS_PRESET: JsonFeedPreset = {
   },
 };
 
-export const JSON_FEED_PRESETS: JsonFeedPreset[] = [EASTMONEY_FAST_NEWS_PRESET];
+/** 华尔街见闻直播/快讯（display_time 为秒级时间戳） */
+export const WALLSTREETCN_LIVES_PRESET: JsonFeedPreset = {
+  id: 'wallstreetcn-lives',
+  name: '华尔街见闻快讯',
+  description: 'api-one-wscn lives：title / content_text / uri / display_time(unix秒)',
+  match: /api-one-wscn\.awtmt\.com\/apiv1\/content\/lives/i,
+  sampleUrl:
+    'https://api-one-wscn.awtmt.com/apiv1/content/lives?channel=global-channel&client=pc&limit=20&first_page=true&accept=live%2Cvip-live',
+  defaultTitle: '华尔街见闻快讯',
+  rules: {
+    kind: 'json',
+    version: 1,
+    request: {
+      method: 'GET',
+      responseType: 'json',
+      headers: {
+        Accept: 'application/json',
+        Referer: 'https://wallstreetcn.com/',
+      },
+    },
+    listPath: '$.data.items',
+    fields: {
+      title: 'title',
+      description: 'content_text',
+      url: 'uri',
+      date: 'display_time',
+      externalId: 'id',
+    },
+    transforms: {
+      dateFormat: 'unix',
+    },
+    pagination: { enabled: false, maxPages: 1 },
+  },
+};
+
+export const JSON_FEED_PRESETS: JsonFeedPreset[] = [
+  EASTMONEY_FAST_NEWS_PRESET,
+  WALLSTREETCN_LIVES_PRESET,
+];
 
 export function findJsonFeedPresetByUrl(url: string): JsonFeedPreset | null {
   const u = String(url || '');

@@ -158,6 +158,9 @@ document.addEventListener('DOMContentLoaded', () => {
       if (data.user && data.user.username) {
         localStorage.setItem(ANON_USERNAME_KEY, data.user.username);
       }
+      if (data.user) {
+        localStorage.setItem('anonymousIsAdmin', data.user.is_admin ? '1' : '0');
+      }
 
       if (remember && p1) {
         localStorage.setItem(

@@ -159,7 +159,16 @@
         <div class="jfm-bind"><span>url</span><input id="map-url" type="text" placeholder="url / link"><button type="button" data-clear="url">清</button></div>
         <div class="jfm-bind"><span>urlTemplate</span><input id="map-urlTemplate" type="text" placeholder="https://site/{code}.html"><button type="button" data-clear="urlTemplate">清</button></div>
         <div class="jfm-bind"><span>description</span><input id="map-description" type="text" placeholder="summary"><button type="button" data-clear="description">清</button></div>
-        <div class="jfm-bind"><span>date</span><input id="map-date" type="text" placeholder="showTime"><button type="button" data-clear="date">清</button></div>
+        <div class="jfm-bind"><span>date</span><input id="map-date" type="text" placeholder="showTime / display_time"><button type="button" data-clear="date">清</button></div>
+        <div class="jfm-bind"><span>日期格式</span>
+          <select id="map-dateFormat" style="height:30px;padding:0 8px;border:1px solid #d0d7de;border-radius:6px;font-size:12px;background:#fff;">
+            <option value="auto">自动（识别时间戳/文本）</option>
+            <option value="unix">Unix 秒（如 display_time）</option>
+            <option value="unix_ms">Unix 毫秒</option>
+            <option value="iso">文本/ISO 日期</option>
+          </select>
+          <span></span>
+        </div>
         <div class="jfm-bind"><span>externalId</span><input id="map-externalId" type="text" placeholder="code / id"><button type="button" data-clear="externalId">清</button></div>
         <div class="jfm-bind"><span>author</span><input id="map-author" type="text"><button type="button" data-clear="author">清</button></div>
         <div class="jfm-bind"><span>thumbnail</span><input id="map-thumbnail" type="text"><button type="button" data-clear="thumbnail">清</button></div>

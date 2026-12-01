@@ -46,6 +46,7 @@ async function tryAutoLoginFromRemembered() {
     if (data.user.username) {
       localStorage.setItem(ANON_USERNAME_KEY, data.user.username);
     }
+    localStorage.setItem('anonymousIsAdmin', data.user?.is_admin ? '1' : '0');
     return true;
   } catch {
     return false;
@@ -116,6 +117,7 @@ async function syncGuestUsernameFromServer() {
     if (response.ok && data.user && data.user.username) {
       const u = String(data.user.username);
       localStorage.setItem(ANON_USERNAME_KEY, u);
+      localStorage.setItem('anonymousIsAdmin', data.user.is_admin ? '1' : '0');
       updateUserInfoDisplay(u);
     }
   } catch (_) {
