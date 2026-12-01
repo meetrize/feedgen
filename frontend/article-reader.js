@@ -3978,6 +3978,60 @@ function extractFeedTitleFromRenderedHtml(html) {
   return '';
 }
 
+function openAddFeedTypeChooser() {
+  const headers = authHeaders();
+  if (!headers) {
+    showMsg('请先登录后再添加订阅', true);
+    return;
+  }
+  const mask = createDialogMask();
+  const dialog = document.createElement('div');
+  dialog.style.width = 'min(420px, calc(100vw - 32px))';
+  dialog.style.background = '#fff';
+  dialog.style.borderRadius = '10px';
+  dialog.style.padding = '16px';
+  dialog.style.boxShadow = '0 18px 50px rgba(15, 23, 42, 0.28)';
+  dialog.innerHTML = `
+    <h3 style="margin:0 0 8px;font-size:16px;color:#1f3344;">新增订阅</h3>
+    <p style="margin:0 0 14px;font-size:13px;color:#5c6f82;">选择订阅源类型</p>
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      <button type="button" data-type="rss" style="text-align:left;border:1px solid #d0d7de;background:#fff;border-radius:8px;padding:12px;cursor:pointer;">
+        <div style="font-weight:600;color:#1f3344;">RSS / Atom</div>
+        <div style="font-size:12px;color:#7a8794;margin-top:4px;">标准 Feed 地址</div>
+      </button>
+      <button type="button" data-type="visual" style="text-align:left;border:1px solid #d0d7de;background:#fff;border-radius:8px;padding:12px;cursor:pointer;">
+        <div style="font-weight:600;color:#1f3344;">网页可视化解析</div>
+        <div style="font-size:12px;color:#7a8794;margin-top:4px;">用 CSS 选择器从网页抽取列表</div>
+      </button>
+      <button type="button" data-type="json" style="text-align:left;border:1px solid #d0d7de;background:#fff;border-radius:8px;padding:12px;cursor:pointer;">
+        <div style="font-weight:600;color:#1f3344;">JSON API</div>
+        <div style="font-size:12px;color:#7a8794;margin-top:4px;">映射 JSON/JSONP 接口字段（如东方财富快讯）</div>
+      </button>
+    </div>
+    <div style="display:flex;justify-content:flex-end;margin-top:14px;">
+      <button type="button" data-act="cancel" style="border:1px solid #d0d7de;background:#fff;color:#1f3344;border-radius:6px;padding:6px 10px;cursor:pointer;">取消</button>
+    </div>
+  `;
+  mask.appendChild(dialog);
+  document.body.appendChild(mask);
+  const close = () => {
+    if (mask.parentNode) mask.parentNode.removeChild(mask);
+  };
+  dialog.querySelector('[data-act="cancel"]')?.addEventListener('click', close);
+  dialog.querySelector('[data-type="rss"]')?.addEventListener('click', () => {
+    close();
+    openAddFeedDialog();
+  });
+  dialog.querySelector('[data-type="visual"]')?.addEventListener('click', () => {
+    close();
+    window.location.href = 'visual-parser.html';
+  });
+  dialog.querySelector('[data-type="json"]')?.addEventListener('click', () => {
+    close();
+    window.location.href = 'json-feed-mapper.html';
+  });
+}
+
 function openAddFeedDialog() {
   const headers = authHeaders();
   if (!headers) {
@@ -3993,7 +4047,7 @@ function openAddFeedDialog() {
   dialog.style.padding = '16px';
   dialog.style.boxShadow = '0 18px 50px rgba(15, 23, 42, 0.28)';
   dialog.innerHTML = `
-    <h3 style="margin:0 0 12px;font-size:16px;color:#1f3344;">新增订阅 Feed</h3>
+    <h3 style="margin:0 0 12px;font-size:16px;color:#1f3344;">新增 RSS / Atom 订阅</h3>
     <label style="display:block;margin:0 0 6px;color:#4c6072;font-size:13px;">Feed 地址</label>
     <input id="reader-feed-url-input" type="url" placeholder="https://example.com/rss.xml" style="width:100%;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;">
     <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">Feed 标题</label>
@@ -4399,6 +4453,7 @@ function openAddFeedDialog() {
 }
 
 window.openAddFeedDialog = openAddFeedDialog;
+window.openAddFeedTypeChooser = openAddFeedTypeChooser;
 
 function ensureGroupContextMenu() {
   let menu = document.getElementById('article-reader-group-context-menu');
@@ -13372,7 +13427,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const addFeedParam = new URLSearchParams(window.location.search).get('addFeed');
   if (addFeedParam === '1') {
-    openAddFeedDialog();
+    openAddFeedTypeChooser();
     try {
       const url = new URL(window.location.href);
       url.searchParams.delete('addFeed');

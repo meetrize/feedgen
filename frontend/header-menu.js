@@ -21,6 +21,7 @@
   const ACTIVE_NAV_ALIAS = {
     'index.html': 'article-reader.html',
     'visual-parser.html': 'my-feeds.html',
+    'json-feed-mapper.html': 'my-feeds.html',
     'profile.html': 'settings.html',
   };
 
@@ -247,7 +248,9 @@
         const action = item.getAttribute('data-create-action');
         closeMenu();
         if (action === 'add-feed') {
-          if (typeof window.openAddFeedDialog === 'function') {
+          if (typeof window.openAddFeedTypeChooser === 'function') {
+            window.openAddFeedTypeChooser();
+          } else if (typeof window.openAddFeedDialog === 'function') {
             window.openAddFeedDialog();
           } else {
             window.location.href = 'article-reader.html?addFeed=1';

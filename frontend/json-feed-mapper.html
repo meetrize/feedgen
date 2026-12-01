@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>JSON API 订阅映射 - FeedGen</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="icon" type="image/x-icon" href="icons/favicon.ico">
+  <style>
+    .jfm-page { max-width: 1180px; margin: 0 auto; padding: 20px 16px 48px; }
+    .jfm-page h1 { margin: 0 0 6px; font-size: 1.35rem; color: #1f3344; }
+    .jfm-lead { margin: 0 0 18px; color: #5c6f82; font-size: 0.92rem; }
+    .jfm-grid { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 16px; }
+    @media (max-width: 960px) { .jfm-grid { grid-template-columns: 1fr; } }
+    .jfm-card {
+      background: #fff;
+      border: 1px solid #e4eaf0;
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .jfm-card h2 { margin: 0 0 10px; font-size: 0.95rem; color: #1f3344; }
+    .jfm-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; align-items: center; }
+    .jfm-row label { font-size: 12px; color: #4c6072; min-width: 72px; }
+    .jfm-row input[type="text"],
+    .jfm-row input[type="url"],
+    .jfm-row select {
+      flex: 1;
+      min-width: 140px;
+      height: 34px;
+      padding: 0 10px;
+      border: 1px solid #d0d7de;
+      border-radius: 6px;
+      box-sizing: border-box;
+    }
+    .jfm-btn {
+      border: 1px solid #0969da;
+      background: #0969da;
+      color: #fff;
+      border-radius: 6px;
+      padding: 7px 12px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .jfm-btn.secondary { background: #fff; color: #0969da; }
+    .jfm-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .jfm-presets { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .jfm-chip {
+      border: 1px solid #c9d6e3;
+      background: #f5f9fc;
+      color: #1f3344;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .jfm-chip:hover { border-color: #0969da; color: #0969da; }
+    .jfm-msg { min-height: 18px; font-size: 12px; color: #7a8794; margin: 4px 0 8px; }
+    .jfm-msg.err { color: #cf222e; }
+    .jfm-msg.ok { color: #1a7f37; }
+    .jfm-tree {
+      max-height: 420px;
+      overflow: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      background: #f8fafc;
+      border: 1px solid #e4eaf0;
+      border-radius: 8px;
+      padding: 8px;
+    }
+    .jfm-tree details { margin-left: 10px; }
+    .jfm-tree summary {
+      cursor: pointer;
+      list-style: none;
+      padding: 2px 4px;
+      border-radius: 4px;
+    }
+    .jfm-tree summary::-webkit-details-marker { display: none; }
+    .jfm-tree summary:hover,
+    .jfm-tree .jfm-leaf:hover { background: #e8f1fb; }
+    .jfm-leaf {
+      display: block;
+      padding: 2px 4px;
+      margin-left: 10px;
+      border-radius: 4px;
+      cursor: pointer;
+      color: #244a6a;
+    }
+    .jfm-leaf.active { background: #ddf4ff; outline: 1px solid #0969da; }
+    .jfm-bind { display: grid; grid-template-columns: 88px 1fr auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+    .jfm-bind span { font-size: 12px; color: #4c6072; }
+    .jfm-bind input { height: 30px; padding: 0 8px; border: 1px solid #d0d7de; border-radius: 6px; font-size: 12px; }
+    .jfm-bind button { height: 30px; padding: 0 8px; border: 1px solid #d0d7de; background: #fff; border-radius: 6px; cursor: pointer; font-size: 12px; }
+    .jfm-table-wrap { overflow: auto; max-height: 360px; border: 1px solid #e4eaf0; border-radius: 8px; }
+    table.jfm-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    table.jfm-table th, table.jfm-table td { border-bottom: 1px solid #eef2f6; padding: 8px; text-align: left; vertical-align: top; }
+    table.jfm-table th { background: #f8fafc; color: #4c6072; position: sticky; top: 0; }
+    .jfm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  </style>
+</head>
+<body>
+  <div id="global-header"></div>
+  <main class="jfm-page">
+    <h1>JSON API 订阅映射</h1>
+    <p class="jfm-lead">粘贴任意 JSON/JSONP 接口地址，点选字段映射到标题、链接、日期等，即可定时抓取新文章。</p>
+
+    <div class="jfm-presets" id="jfm-presets"></div>
+
+    <div class="jfm-card" style="margin-bottom:14px;">
+      <div class="jfm-row">
+        <label for="jfm-url">API 地址</label>
+        <input id="jfm-url" type="url" placeholder="https://example.com/api/list?pageSize=50">
+      </div>
+      <div class="jfm-row">
+        <label for="jfm-title">订阅标题</label>
+        <input id="jfm-title" type="text" placeholder="例如：东方财富快讯">
+      </div>
+      <div class="jfm-row">
+        <label>请求选项</label>
+        <label style="min-width:auto;display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="jfm-proxy"> 走本机代理
+        </label>
+        <label style="min-width:auto;display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="jfm-jsonp"> JSONP
+        </label>
+        <label style="min-width:auto;display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="jfm-translate"> 需要翻译
+        </label>
+      </div>
+      <div class="jfm-row">
+        <button type="button" class="jfm-btn" id="jfm-fetch">拉取预览</button>
+        <button type="button" class="jfm-btn secondary" id="jfm-reparse">按当前映射试解析</button>
+      </div>
+      <p class="jfm-msg" id="jfm-msg"></p>
+    </div>
+
+    <div class="jfm-grid">
+      <section class="jfm-card">
+        <h2>响应结构（点击叶子绑定字段）</h2>
+        <div class="jfm-row">
+          <label for="jfm-bind-target">绑定到</label>
+          <select id="jfm-bind-target">
+            <option value="listPath">列表 listPath</option>
+            <option value="title">标题 title</option>
+            <option value="url">链接 url</option>
+            <option value="description">摘要 description</option>
+            <option value="date">日期 date</option>
+            <option value="externalId">外部 ID</option>
+            <option value="author">作者</option>
+            <option value="thumbnail">缩略图</option>
+          </select>
+        </div>
+        <div id="jfm-tree" class="jfm-tree">拉取后显示 JSON 树</div>
+      </section>
+
+      <section class="jfm-card">
+        <h2>字段映射</h2>
+        <div class="jfm-bind"><span>listPath</span><input id="map-listPath" type="text" placeholder="$.data.items"><button type="button" data-clear="listPath">清</button></div>
+        <div class="jfm-bind"><span>title *</span><input id="map-title" type="text" placeholder="title"><button type="button" data-clear="title">清</button></div>
+        <div class="jfm-bind"><span>url</span><input id="map-url" type="text" placeholder="url / link"><button type="button" data-clear="url">清</button></div>
+        <div class="jfm-bind"><span>urlTemplate</span><input id="map-urlTemplate" type="text" placeholder="https://site/{code}.html"><button type="button" data-clear="urlTemplate">清</button></div>
+        <div class="jfm-bind"><span>description</span><input id="map-description" type="text" placeholder="summary"><button type="button" data-clear="description">清</button></div>
+        <div class="jfm-bind"><span>date</span><input id="map-date" type="text" placeholder="showTime"><button type="button" data-clear="date">清</button></div>
+        <div class="jfm-bind"><span>externalId</span><input id="map-externalId" type="text" placeholder="code / id"><button type="button" data-clear="externalId">清</button></div>
+        <div class="jfm-bind"><span>author</span><input id="map-author" type="text"><button type="button" data-clear="author">清</button></div>
+        <div class="jfm-bind"><span>thumbnail</span><input id="map-thumbnail" type="text"><button type="button" data-clear="thumbnail">清</button></div>
+
+        <h2 style="margin-top:16px;">解析预览</h2>
+        <div class="jfm-table-wrap">
+          <table class="jfm-table">
+            <thead>
+              <tr><th>标题</th><th>链接</th><th>日期</th></tr>
+            </thead>
+            <tbody id="jfm-preview-body">
+              <tr><td colspan="3" style="color:#7a8794;">尚无预览</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="jfm-actions">
+          <a href="article-reader.html" class="jfm-btn secondary" style="text-decoration:none;display:inline-flex;align-items:center;">取消</a>
+          <button type="button" class="jfm-btn" id="jfm-create">确认创建订阅</button>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="header-menu.js"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="json-feed-mapper.js"></script>
+  <script>
+    if (window.lucide && typeof window.lucide.createIcons === 'function') {
+      window.lucide.createIcons();
+    }
+  </script>
+</body>
+</html>

@@ -895,6 +895,179 @@ async function crawlVisualFeed(feed: any, onLogLine?: (line: CrawlLogLine) => vo
   }
 }
 
+async function crawlJsonApiFeed(feed: any, onLogLine?: (line: CrawlLogLine) => void): Promise<ManualCrawlResult> {
+  const startedAt = new Date();
+  const logs: ManualCrawlResult['logs'] = [];
+  const log = makeFeedLogger(logs, onLogLine);
+  const targetUrl = feed.url || null;
+  log('info', `目标 URL：${targetUrl || '—'}`);
+
+  const { isJsonFeedRules } = await import('../services/jsonFeed/types');
+  const { crawlJsonFeed } = await import('../services/jsonFeed/jsonCrawler');
+
+  if (!feed.url || !isJsonFeedRules(feed.selector_rules)) {
+    const finishedAt = new Date();
+    const errMsg = '缺少 JSON 订阅 URL 或 mapping 规则（selector_rules.kind=json）';
+    log('warn', errMsg);
+    await maybeRecordCrawlerHistory(feed, {
+      feedId: feed.id,
+      mode: 'json',
+      status: 'skipped',
+      startedAt,
+      finishedAt,
+      errorMessage: errMsg,
+    });
+    return {
+      mode: 'json',
+      status: 'skipped',
+      message: errMsg,
+      logs,
+      targetUrl,
+      errorMessage: errMsg,
+      durationMs: finishedAt.getTime() - startedAt.getTime(),
+    };
+  }
+
+  const prisma = await getPrisma();
+  try {
+    const connFail = await ensureTargetReachable(feed, 'json', log, logs, startedAt, targetUrl);
+    if (connFail) return connFail;
+
+    log('info', '正在请求并解析 JSON API…');
+    console.log(`[Scheduler] 开始抓取 JSON Feed ID: ${feed.id}, URL: ${feed.url}`);
+    const { articles, nextState } = await crawlJsonFeed(
+      feed.url,
+      feed.selector_rules,
+      !!feed.use_proxy,
+    );
+    log('ok', 'JSON 下载并解析成功');
+    log('info', `共解析 ${articles.length} 条`);
+
+    let newCount = 0;
+    const insertedArticleIds: number[] = [];
+    const insertedForTranslation: Array<{ id: number; title: string; description: string | null }> = [];
+    for (const item of articlesForDbInsert(articles)) {
+      const normalizedTitle = (item.title || '无标题').trim();
+      const existing = await findDuplicateArticleByUrlOrRecentTitle(prisma, {
+        feed,
+        title: normalizedTitle,
+        url: item.url || null,
+        urlField: 'url',
+      });
+      if (existing) continue;
+
+      try {
+        const created = await prisma.article.create({
+          data: {
+            ...buildArticleOwnerData(feed),
+            title: normalizedTitle,
+            ...buildTitleDedupFields(normalizedTitle),
+            description: item.description || null,
+            url: item.url || null,
+            thumbnail_url: item.thumbnail_url || null,
+            author: item.author || null,
+            pub_date: pubDateForDb(item.pub_date),
+            created_at: new Date(),
+            updated_at: new Date(),
+          },
+        });
+        insertedArticleIds.push(created.id);
+        insertedForTranslation.push({
+          id: created.id,
+          title: normalizedTitle,
+          description: item.description || null,
+        });
+        newCount += 1;
+      } catch (createErr) {
+        console.warn(`[Scheduler] JSON Feed ${feed.id} 单条入库跳过: ${normalizedTitle}`, createErr);
+      }
+    }
+
+    if (nextState && Object.keys(nextState).length) {
+      const nextRules = { ...(feed.selector_rules as object), state: nextState };
+      if (isPublicCrawlTarget(feed)) {
+        await prisma.publicFeed.update({
+          where: { id: feed.id },
+          data: { selector_rules: nextRules },
+        });
+      } else {
+        await prisma.feed.update({
+          where: { id: feed.id },
+          data: { selector_rules: nextRules },
+        });
+      }
+      feed.selector_rules = nextRules;
+    }
+
+    if (!isPublicCrawlTarget(feed) && insertedForTranslation.length) {
+      const translateJob = await enqueueTranslateNewArticles(
+        feed.id,
+        insertedForTranslation.map((item) => item.id),
+      );
+      if (translateJob) {
+        log('info', `已入队异步翻译 ${insertedForTranslation.length} 篇`);
+      } else {
+        log('warn', `翻译入队失败或已跳过（${insertedForTranslation.length} 篇）`);
+      }
+    }
+    await enqueueClassificationForNewArticles(insertedArticleIds);
+    await enqueueFinanceMatchForNewArticles(insertedArticleIds);
+    await enqueueThemeMatchForNewArticles(insertedArticleIds);
+    await enqueueImportanceFallbackForNewArticles(insertedArticleIds);
+
+    await markCrawlSuccess(feed);
+    const finishedAt = new Date();
+    const durationMs = finishedAt.getTime() - startedAt.getTime();
+    log('ok', `爬取完成：解析 ${articles.length} 条，新增入库 ${newCount} 条`);
+    console.log(`[Scheduler] JSON Feed ${feed.id} 抓取完成，新增 ${newCount} 篇文章`);
+    await maybeRecordCrawlerHistory(feed, {
+      feedId: feed.id,
+      mode: 'json',
+      status: 'success',
+      startedAt,
+      finishedAt,
+      newArticlesCount: newCount,
+    });
+    return {
+      mode: 'json',
+      status: 'success',
+      message: `爬取成功，解析 ${articles.length} 条，新增 ${newCount} 条`,
+      logs,
+      connected: true,
+      targetUrl,
+      parsedCount: articles.length,
+      newArticlesCount: newCount,
+      durationMs,
+    };
+  } catch (error) {
+    console.error(`[Scheduler] JSON Feed ${feed.id} 抓取失败:`, error);
+    const errMsg = connectionErrorMessage(error);
+    log('error', `连接或爬取失败：${errMsg}`);
+    await markFeedCrawlerFailureStatus(prisma, feed, error).catch((updateError) => {
+      console.error(`[Scheduler] 更新 JSON Feed ${feed.id} 抓取失败状态失败:`, updateError);
+    });
+    const finishedAt = new Date();
+    await maybeRecordCrawlerHistory(feed, {
+      feedId: feed.id,
+      mode: 'json',
+      status: 'failed',
+      startedAt,
+      finishedAt,
+      errorMessage: errMsg,
+    });
+    return {
+      mode: 'json',
+      status: 'failed',
+      message: errMsg,
+      logs,
+      connected: false,
+      targetUrl,
+      errorMessage: errMsg,
+      durationMs: finishedAt.getTime() - startedAt.getTime(),
+    };
+  }
+}
+
 async function crawlNativeFeed(feed: any, onLogLine?: (line: CrawlLogLine) => void): Promise<ManualCrawlResult> {
   const startedAt = new Date();
   const logs: ManualCrawlResult['logs'] = [];
@@ -1064,6 +1237,27 @@ export async function runManualCrawlForPublicFeed(
   if (feed.source_type === 'native') {
     return crawlNativeFeed(feed, onLogLine);
   }
+  if (
+    feed.source_type === 'json' ||
+    (feed.selector_rules &&
+      typeof feed.selector_rules === 'object' &&
+      (feed.selector_rules as any).kind === 'json')
+  ) {
+    if (!(await tryBeginFeedCrawl(feed))) {
+      return {
+        mode: 'json',
+        status: 'skipped',
+        message: '该公开源正在爬取中，已跳过本次手动触发',
+        logs: [crawlLog('warn', '该公开源正在爬取中，已跳过本次手动触发')],
+        targetUrl: feed.url || null,
+      };
+    }
+    try {
+      return await crawlJsonApiFeed(feed, onLogLine);
+    } finally {
+      endFeedCrawl(feed);
+    }
+  }
   if (feed.selector_rules && typeof feed.selector_rules === 'object' && (feed.selector_rules as any).listSelector) {
     if (!(await tryBeginFeedCrawl(feed))) {
       return {
@@ -1097,6 +1291,28 @@ export async function runManualCrawlForFeed(
 
   if (feed.source_type === 'native') {
     return crawlNativeFeed(feed, onLogLine);
+  }
+
+  if (
+    feed.source_type === 'json' ||
+    (feed.selector_rules &&
+      typeof feed.selector_rules === 'object' &&
+      (feed.selector_rules as any).kind === 'json')
+  ) {
+    if (!(await tryBeginFeedCrawl(feed))) {
+      return {
+        mode: 'json',
+        status: 'skipped',
+        message: '该 Feed 正在爬取中，已跳过本次手动触发',
+        logs: [crawlLog('warn', '该 Feed 正在爬取中，已跳过本次手动触发')],
+        targetUrl: feed.url || null,
+      };
+    }
+    try {
+      return await crawlJsonApiFeed(feed, onLogLine);
+    } finally {
+      endFeedCrawl(feed);
+    }
   }
 
   if (feed.selector_rules && typeof feed.selector_rules === 'object' && (feed.selector_rules as any).listSelector) {
@@ -1209,6 +1425,22 @@ export const scheduleCrawlJobs = async () => {
         if (!(await tryBeginFeedCrawl(feed))) continue;
         try {
           await crawlNativeFeed(feed);
+        } finally {
+          endFeedCrawl(feed);
+        }
+        continue;
+      }
+
+      // JSON API：轻量 HTTP，串行执行
+      if (
+        feed.source_type === 'json' ||
+        (feed.selector_rules &&
+          typeof feed.selector_rules === 'object' &&
+          (feed.selector_rules as any).kind === 'json')
+      ) {
+        if (!(await tryBeginFeedCrawl(feed))) continue;
+        try {
+          await crawlJsonApiFeed(feed);
         } finally {
           endFeedCrawl(feed);
         }

@@ -20,12 +20,12 @@ export type CrawlerStrategyExport = {
 };
 
 export type FeedRuleExport = {
-  kind: 'native' | 'parsed';
+  kind: 'native' | 'parsed' | 'json';
   title: string;
   description: string;
   url: string;
   feed_type: string;
-  source_type: 'native' | 'parsed';
+  source_type: 'native' | 'parsed' | 'json';
   update_interval: number;
   use_proxy: boolean;
   needs_translation: boolean;
@@ -124,9 +124,12 @@ function serializeFeed(feed: FeedWithRelations, includeSecrets: boolean): FeedRu
   const url = String(feed.url || '').trim();
   if (!url) return null;
 
-  const sourceType = feed.source_type === 'parsed' ? 'parsed' : 'native';
+  const sourceType =
+    feed.source_type === 'parsed' ? 'parsed' : feed.source_type === 'json' ? 'json' : 'native';
   const selectorRules =
-    sourceType === 'parsed' ? cloneSelectorRules(feed.selector_rules, includeSecrets) : null;
+    sourceType === 'parsed' || sourceType === 'json'
+      ? cloneSelectorRules(feed.selector_rules, includeSecrets)
+      : null;
 
   return {
     kind: sourceType,
@@ -157,7 +160,7 @@ export async function exportFeedRules(options: {
   userId: number;
   includeSecrets?: boolean;
   feedIds?: number[];
-  sourceTypes?: Array<'native' | 'parsed'>;
+  sourceTypes?: Array<'native' | 'parsed' | 'json'>;
 }): Promise<FeedRulesBundle> {
   const includeSecrets = options.includeSecrets === true;
   const where: Record<string, unknown> = { user_id: options.userId };
@@ -239,7 +242,25 @@ function isVisualRules(rules: object): boolean {
   return typeof r.listSelector === 'string' && r.listSelector.trim().length > 0;
 }
 
+function isJsonRules(rules: object): boolean {
+  const r = rules as Record<string, unknown>;
+  if (r.kind !== 'json') return false;
+  if (typeof r.listPath !== 'string' || !r.listPath.trim()) return false;
+  const fields = r.fields;
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return false;
+  return typeof (fields as { title?: unknown }).title === 'string';
+}
+
 function validateSelectorRules(sourceType: string, rules: unknown): string | null {
+  if (sourceType === 'json') {
+    if (!rules || typeof rules !== 'object' || Array.isArray(rules)) {
+      return 'json 源须提供 selector_rules（kind=json）对象';
+    }
+    if (!isJsonRules(rules)) {
+      return 'selector_rules 须为 JSON 映射（kind/listPath/fields.title）';
+    }
+    return null;
+  }
   if (sourceType !== 'parsed') return null;
   if (!rules || typeof rules !== 'object' || Array.isArray(rules)) {
     return 'parsed 源须提供 selector_rules 对象';
@@ -327,7 +348,10 @@ function fingerprintForMatch(url: string, sourceType: string, selectorRules: unk
   return buildSourceFingerprint({
     url,
     source_type: sourceType,
-    selector_rules: sourceType === 'parsed' ? stripSecretsFromRules(selectorRules) : null,
+    selector_rules:
+      sourceType === 'parsed' || sourceType === 'json'
+        ? stripSecretsFromRules(selectorRules)
+        : null,
   });
 }
 
@@ -402,7 +426,7 @@ function prepareSelectorRulesForStore(
   item: FeedRuleExport,
   includeSecrets: boolean
 ): object | null {
-  if (item.source_type !== 'parsed') return null;
+  if (item.source_type !== 'parsed' && item.source_type !== 'json') return null;
   const rules = cloneSelectorRules(item.selector_rules, includeSecrets);
   return rules;
 }
@@ -470,7 +494,12 @@ export async function importFeedRules(options: {
         continue;
       }
 
-      const sourceType = rawItem.source_type === 'parsed' || rawItem.kind === 'parsed' ? 'parsed' : 'native';
+      const sourceType =
+        rawItem.source_type === 'parsed' || rawItem.kind === 'parsed'
+          ? 'parsed'
+          : rawItem.source_type === 'json' || rawItem.kind === 'json'
+            ? 'json'
+            : 'native';
       const selectorErr = validateSelectorRules(sourceType, rawItem.selector_rules);
       if (selectorErr) {
         report.failed += 1;
@@ -572,7 +601,7 @@ export async function importFeedRules(options: {
           favicon_custom_bg: faviconBg,
           updated_at: new Date(),
         };
-        if (sourceType === 'parsed') {
+        if (sourceType === 'parsed' || sourceType === 'json') {
           updateData.selector_rules = storedRules;
         }
         if (includeSecrets) {
@@ -611,7 +640,10 @@ export async function importFeedRules(options: {
             needs_translation: needsTranslation,
             is_active: isActive,
             sort_order: Math.floor(sortOrder),
-            selector_rules: sourceType === 'parsed' ? (storedRules as object) : undefined,
+            selector_rules:
+              sourceType === 'parsed' || sourceType === 'json'
+                ? (storedRules as object)
+                : undefined,
             auth_cookie: includeSecrets ? authCookie : null,
             created_at: new Date(),
             updated_at: new Date(),

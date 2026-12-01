@@ -159,6 +159,7 @@ const start = async () => {
     const { systemJobsRoutes } = await import('./routes/system-jobs');
     const { aiInsightRoutes } = await import('./routes/ai-insight');
     const { settingsRoutes } = await import('./routes/settings');
+    const { jsonFeedRoutes } = await import('./routes/json-feed');
     const {
       publicFeedRoutes,
       publicSubscriptionRoutes,
@@ -189,6 +190,7 @@ const start = async () => {
     server.register(crawlerStrategyRoutes, { prefix: '/api/crawler-strategies' });
     server.register(captchaRelayRoutes, { prefix: '/api/captcha-relay' });
     server.register(settingsRoutes, { prefix: '/api/settings' });
+    server.register(jsonFeedRoutes, { prefix: '/api/json-feeds' });
 
     // 经反代（如 63443）访问时同源提供前端静态页，避免跨域 CORS 问题
     server.register(fastifyStatic, {

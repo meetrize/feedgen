@@ -370,7 +370,14 @@ export const crawlerStrategyRoutes: FastifyPluginAsync = async (fastify) => {
 
       let mode = 'queue';
       if (feed.source_type === 'native') mode = 'native';
-      else if (feed.selector_rules && typeof feed.selector_rules === 'object' && (feed.selector_rules as any).listSelector) {
+      else if (
+        feed.source_type === 'json' ||
+        (feed.selector_rules &&
+          typeof feed.selector_rules === 'object' &&
+          (feed.selector_rules as any).kind === 'json')
+      ) {
+        mode = 'json';
+      } else if (feed.selector_rules && typeof feed.selector_rules === 'object' && (feed.selector_rules as any).listSelector) {
         mode = 'visual';
       }
 
