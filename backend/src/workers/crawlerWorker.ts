@@ -13,7 +13,7 @@ import { addClassificationJob } from '../services/classification/classificationQ
 import { addFinanceMatchJob } from '../services/finance/financeMatchQueue';
 import { addImportanceJob } from '../services/importance/importanceQueue';
 import { addThemeMatchJob } from '../services/theme/themeMatchQueue';
-import { translateNewArticlesForFeed } from '../services/translation/articleTranslation';
+import { enqueueTranslateNewArticles } from '../services/translation/translationQueue';
 import { getPrisma } from '../server';
 import { buildTitleDedupFields } from '../services/dedup/titleFingerprint';
 import { articlesForDbInsert } from '../utils/articleInsertOrder';
@@ -822,8 +822,16 @@ async function crawlVisualFeed(feed: any, onLogLine?: (line: CrawlLogLine) => vo
       }
     }
 
-    if (!isPublicCrawlTarget(feed)) {
-      await translateNewArticlesForFeed(feed.id, insertedForTranslation);
+    if (!isPublicCrawlTarget(feed) && insertedForTranslation.length) {
+      const translateJob = await enqueueTranslateNewArticles(
+        feed.id,
+        insertedForTranslation.map((item) => item.id),
+      );
+      if (translateJob) {
+        log('info', `已入队异步翻译 ${insertedForTranslation.length} 篇`);
+      } else {
+        log('warn', `翻译入队失败或已跳过（${insertedForTranslation.length} 篇）`);
+      }
     }
     await enqueueClassificationForNewArticles(insertedArticleIds);
     await enqueueFinanceMatchForNewArticles(insertedArticleIds);
@@ -970,8 +978,16 @@ async function crawlNativeFeed(feed: any, onLogLine?: (line: CrawlLogLine) => vo
       }
     }
 
-    if (!isPublicCrawlTarget(feed)) {
-      await translateNewArticlesForFeed(feed.id, insertedForTranslation);
+    if (!isPublicCrawlTarget(feed) && insertedForTranslation.length) {
+      const translateJob = await enqueueTranslateNewArticles(
+        feed.id,
+        insertedForTranslation.map((item) => item.id),
+      );
+      if (translateJob) {
+        log('info', `已入队异步翻译 ${insertedForTranslation.length} 篇`);
+      } else {
+        log('warn', `翻译入队失败或已跳过（${insertedForTranslation.length} 篇）`);
+      }
     }
     await enqueueClassificationForNewArticles(insertedArticleIds);
     await enqueueFinanceMatchForNewArticles(insertedArticleIds);

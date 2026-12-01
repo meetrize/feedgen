@@ -4539,7 +4539,11 @@ async function triggerFeedCrawl(feedId, feedTitle) {
   void CrawlLogDialog.runCrawl(feedId, {
     title: `爬取 · ${label}`,
     showMsg,
-    onComplete: loadMenu,
+    onComplete: async () => {
+      await loadMenu();
+      // 爬取可能已入队异步翻译，开始轮询顶栏进度
+      startTranslationQueuePolling(feedId);
+    },
   });
 }
 
@@ -4563,6 +4567,174 @@ function syncFeedContextMenuTranslationState(feedData) {
   }
 }
 
+let translationQueuePollTimer = null;
+let translationQueuePollFeedId = null;
+let translationQueueHideTimer = null;
+let translationQueueLastStatus = '';
+
+function formatTranslationQueueText(progress) {
+  if (!progress) return '';
+  if (progress.message) return String(progress.message);
+  const status = String(progress.status || '');
+  const processed = Number(progress.processed) || 0;
+  const total = Number(progress.total) || 0;
+  const feedTitle = String(progress.feed_title || '').trim();
+  const prefix = feedTitle ? `「${feedTitle}」` : '';
+  if (status === 'queued') {
+    return total > 0 ? `${prefix}翻译排队中（约 ${total} 条）…` : `${prefix}翻译排队中…`;
+  }
+  if (status === 'running') {
+    return total > 0
+      ? `${prefix}翻译中 ${processed}/${total}（${Number(progress.percent) || 0}%）`
+      : `${prefix}翻译中…`;
+  }
+  if (status === 'done') {
+    const ok = Number(progress.translated_articles) || 0;
+    const fail = Number(progress.failed_articles) || 0;
+    return `${prefix}翻译完成：成功 ${ok} 篇${fail > 0 ? `，失败 ${fail} 篇` : ''}`;
+  }
+  if (status === 'failed') {
+    return progress.error || `${prefix}翻译失败`;
+  }
+  return '';
+}
+
+function renderTranslationQueueStatus(progress) {
+  const el = document.getElementById('reader-translation-queue-status');
+  if (!el) return;
+  const textEl = el.querySelector('.reader-translation-queue-text');
+  const barEl = el.querySelector('.reader-translation-queue-bar');
+  const fillEl = el.querySelector('.reader-translation-queue-bar-fill');
+  if (translationQueueHideTimer) {
+    clearTimeout(translationQueueHideTimer);
+    translationQueueHideTimer = null;
+  }
+
+  if (!progress || !progress.status || progress.status === 'idle') {
+    el.classList.remove('is-visible', 'is-error', 'is-done');
+    if (textEl) textEl.textContent = '';
+    if (barEl) barEl.classList.add('hidden');
+    if (fillEl) fillEl.style.width = '0%';
+    return;
+  }
+
+  const text = formatTranslationQueueText(progress);
+  if (textEl) textEl.textContent = text;
+  el.title = text;
+  el.classList.add('is-visible');
+  el.classList.toggle('is-error', progress.status === 'failed');
+  el.classList.toggle('is-done', progress.status === 'done');
+
+  const total = Number(progress.total) || 0;
+  const percent = Math.max(0, Math.min(100, Number(progress.percent) || 0));
+  const showBar =
+    progress.status === 'queued' ||
+    progress.status === 'running' ||
+    (progress.status === 'done' && total > 0);
+  if (barEl) {
+    barEl.classList.toggle('hidden', !showBar);
+    if (fillEl) {
+      if (progress.status === 'queued' && percent <= 0) fillEl.style.width = '12%';
+      else if (progress.status === 'done') fillEl.style.width = '100%';
+      else fillEl.style.width = `${percent || (progress.status === 'running' ? 8 : 0)}%`;
+    }
+  }
+
+  if (progress.status === 'done' || progress.status === 'failed') {
+    translationQueueHideTimer = setTimeout(() => {
+      el.classList.remove('is-visible', 'is-error', 'is-done');
+    }, progress.status === 'failed' ? 10000 : 6000);
+  }
+}
+
+function stopTranslationQueuePolling() {
+  if (translationQueuePollTimer) {
+    clearInterval(translationQueuePollTimer);
+    translationQueuePollTimer = null;
+  }
+}
+
+async function fetchTranslationQueueProgress(feedId) {
+  const headers = authHeaders();
+  if (!headers) return null;
+  const id = Number(feedId);
+  const url =
+    Number.isFinite(id) && id > 0
+      ? `${API_BASE_URL}/feeds/${id}/translate/progress`
+      : `${API_BASE_URL}/feeds/translation/progress`;
+  try {
+    const res = await fetch(url, { headers: { Authorization: headers.Authorization } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return null;
+    return data.progress || null;
+  } catch {
+    return null;
+  }
+}
+
+function startTranslationQueuePolling(feedId) {
+  const id = Number(feedId);
+  translationQueuePollFeedId = Number.isFinite(id) && id > 0 ? id : null;
+  stopTranslationQueuePolling();
+
+  const tick = async () => {
+    const progress = await fetchTranslationQueueProgress(translationQueuePollFeedId);
+    if (!progress) return;
+    renderTranslationQueueStatus(progress);
+
+    const status = String(progress.status || '');
+    if (status !== translationQueueLastStatus) {
+      translationQueueLastStatus = status;
+      if (status === 'running' || status === 'queued') {
+        showMsg(formatTranslationQueueText(progress), false, {
+          busy: true,
+          persist: true,
+          progress: {
+            done: Number(progress.processed) || 0,
+            total: Number(progress.total) || 0,
+            percent: Number(progress.percent) || 0,
+          },
+        });
+      } else if (status === 'done') {
+        showMsg(formatTranslationQueueText(progress), false, {
+          complete: true,
+          autoHideMs: 5000,
+          progress: {
+            done: Number(progress.total) || Number(progress.processed) || 0,
+            total: Number(progress.total) || 0,
+            percent: 100,
+          },
+        });
+        if (
+          translationQueuePollFeedId &&
+          String(activeFeedId || '') === String(translationQueuePollFeedId)
+        ) {
+          void loadArticles({ silent: true });
+        }
+      } else if (status === 'failed') {
+        showMsg(formatTranslationQueueText(progress), true, { autoHideMs: 9000 });
+      }
+    } else if (status === 'running' || status === 'queued') {
+      showMsg(formatTranslationQueueText(progress), false, {
+        busy: true,
+        persist: true,
+        progress: {
+          done: Number(progress.processed) || 0,
+          total: Number(progress.total) || 0,
+          percent: Number(progress.percent) || 0,
+        },
+      });
+    }
+
+    if (status === 'done' || status === 'failed') {
+      stopTranslationQueuePolling();
+    }
+  };
+
+  void tick();
+  translationQueuePollTimer = setInterval(tick, 1500);
+}
+
 async function triggerFeedTranslation(feedData) {
   const headers = authHeaders();
   if (!headers) return;
@@ -4570,36 +4742,27 @@ async function triggerFeedTranslation(feedData) {
   if (!Number.isFinite(feedId)) return;
 
   const label = String(feedData.title || '').trim() || `Feed #${feedId}`;
-  showMsg(`正在翻译「${label}」…`, false, { busy: true, indeterminate: true, persist: true });
+  showMsg(`正在将「${label}」加入翻译队列…`, false, { busy: true, indeterminate: true, persist: true });
   try {
     const res = await fetch(`${API_BASE_URL}/feeds/${feedId}/translate`, {
       method: 'POST',
       headers: { Authorization: headers.Authorization },
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || data.message || '翻译失败');
-    const translated = Number(data.translated);
-    const total = Number(data.total);
-    const failed = Number(data.failed);
-    const aborted = data.aborted === true;
-    let summary = data.message || '翻译完成';
-    if (Number.isFinite(translated) && Number.isFinite(total)) {
-      summary = aborted
-        ? `翻译中止：${translated}/${total} 篇成功${Number.isFinite(failed) && failed > 0 ? `，失败 ${failed} 篇` : ''}${data.error ? `（${data.error}）` : ''}`
-        : `翻译完成：${translated}/${total} 篇${Number.isFinite(failed) && failed > 0 ? `，失败 ${failed} 篇` : ''}`;
-    }
-    const isErrorResult = aborted && (!Number.isFinite(translated) || translated <= 0);
-    showMsg(summary, isErrorResult, {
-      complete: !isErrorResult,
-      autoHideMs: isErrorResult ? 9000 : 5000,
+    if (!res.ok) throw new Error(data.error || data.message || '翻译入队失败');
+    if (data.progress) renderTranslationQueueStatus(data.progress);
+    const summary =
+      data.message ||
+      (data.queued === true
+        ? '已加入翻译队列，后台按最多 20 条/批异步翻译'
+        : '翻译任务已提交');
+    showMsg(summary, false, {
+      busy: true,
+      persist: true,
     });
-    if (String(activeFeedId || '') === String(feedId)) {
-      await loadArticles({ silent: true });
-    } else if (bulletinActive) {
-      await refreshBulletinCards();
-    }
+    startTranslationQueuePolling(feedId);
   } catch (error) {
-    showMsg(error.message || '翻译失败', true, { autoHideMs: 9000 });
+    showMsg(error.message || '翻译入队失败', true, { autoHideMs: 9000 });
   }
 }
 
@@ -13187,6 +13350,24 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadMenu();
   } catch (error) {
     showMsg(error.message || '初始化分组菜单失败', true);
+  }
+
+  // 若后台已有翻译任务（例如刚爬取入队），恢复顶栏进度显示
+  try {
+    const existingProgress = await fetchTranslationQueueProgress(
+      Number.isFinite(Number(activeFeedId)) && Number(activeFeedId) > 0 ? activeFeedId : null,
+    );
+    if (
+      existingProgress &&
+      (existingProgress.status === 'queued' || existingProgress.status === 'running')
+    ) {
+      renderTranslationQueueStatus(existingProgress);
+      startTranslationQueuePolling(existingProgress.feed_id || activeFeedId);
+    } else if (existingProgress && (existingProgress.status === 'done' || existingProgress.status === 'failed')) {
+      renderTranslationQueueStatus(existingProgress);
+    }
+  } catch {
+    // ignore
   }
 
   const addFeedParam = new URLSearchParams(window.location.search).get('addFeed');

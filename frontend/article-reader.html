@@ -257,7 +257,74 @@
       flex: 1;
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 8px;
+    }
+
+    #reader-translation-queue-status {
+      display: none;
+      align-items: center;
+      gap: 0.45rem;
+      min-width: 0;
+      max-width: min(280px, 42vw);
+      padding: 4px 10px;
+      border: 1px solid #c6d8f0;
+      border-radius: 999px;
+      background: #f0f6ff;
+      color: #1d4ed8;
+      font-size: 0.74rem;
+      line-height: 1.3;
+      white-space: nowrap;
+    }
+
+    #reader-translation-queue-status.is-visible {
+      display: inline-flex;
+    }
+
+    #reader-translation-queue-status.is-error {
+      border-color: #f0c2c2;
+      background: #fff5f5;
+      color: #cf222e;
+    }
+
+    #reader-translation-queue-status.is-done {
+      border-color: #b7e0c5;
+      background: #f0faf3;
+      color: #1a7f37;
+    }
+
+    #reader-translation-queue-status .reader-translation-queue-text {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #reader-translation-queue-status .reader-translation-queue-bar {
+      width: 48px;
+      height: 4px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: rgba(37, 99, 235, 0.18);
+      flex: 0 0 auto;
+    }
+
+    #reader-translation-queue-status .reader-translation-queue-bar.hidden {
+      display: none;
+    }
+
+    #reader-translation-queue-status .reader-translation-queue-bar-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: inherit;
+      background: #2563eb;
+      transition: width 0.25s ease;
+    }
+
+    #reader-translation-queue-status.is-error .reader-translation-queue-bar-fill {
+      background: #cf222e;
+    }
+
+    #reader-translation-queue-status.is-done .reader-translation-queue-bar-fill {
+      background: #1a7f37;
     }
 
     #article-reader-current-feed {
@@ -4455,6 +4522,12 @@
           <button id="reader-sidebar-toggle-btn" type="button" class="article-reader-sidebar-toggle-btn" aria-expanded="false" aria-label="打开左侧工具栏" data-tip="打开左侧工具栏"><span class="icon-wrap"><i data-lucide="panel-left-open"></i></span></button>
           <div class="article-reader-content-title-wrap">
             <div id="article-reader-current-feed" class="article-reader-current-feed-btn" aria-live="polite"><span class="current-feed-text">请选择左侧 Feed</span></div>
+            <div id="reader-translation-queue-status" aria-live="polite" title="翻译队列进度">
+              <span class="reader-translation-queue-text"></span>
+              <span class="reader-translation-queue-bar hidden" aria-hidden="true">
+                <span class="reader-translation-queue-bar-fill"></span>
+              </span>
+            </div>
             <button id="article-reader-clear-tag-filter" type="button" class="article-reader-clear-tag-filter hidden" data-tip="清除主题筛选" aria-label="清除主题筛选">×</button>
           </div>
           <div class="article-reader-toolbar">
@@ -4952,7 +5025,7 @@
   <script src="lucide-init.js?v=1"></script>
   <script src="crawl-log-dialog.js?v=2"></script>
   <script src="feed-favicon.js?v=3"></script>
-  <script src="article-reader.js?v=66"></script>
+  <script src="article-reader.js?v=68"></script>
   <script>
     (function syncReaderViewportHeight() {
       function updateOffset() {

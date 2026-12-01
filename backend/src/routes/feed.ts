@@ -4,7 +4,12 @@ import type { Feed } from '@prisma/client';
 // 从server.ts导入prisma实例
 import { prisma } from '../server';
 import { recordCrawlerTaskHistory } from '../services/crawlerTaskHistory';
-import { translateAllArticlesForFeed, translateNewArticlesForFeed } from '../services/translation/articleTranslation';
+import { isTranslationEnabled } from '../services/translation/translateClient';
+import { getTranslationProgress } from '../services/translation/translationProgress';
+import {
+  enqueueTranslateFeedAll,
+  enqueueTranslateNewArticles,
+} from '../services/translation/translationQueue';
 import { enqueueThemeMatchBatch } from '../services/theme/themeMatchQueue';
 import { buildTitleDedupFields } from '../services/dedup/titleFingerprint';
 import { articlesForDbInsert } from '../utils/articleInsertOrder';
@@ -439,26 +444,82 @@ const feedRoutes: FastifyPluginAsync = async (fastify) => {
       if (!existingFeed.needs_translation) {
         return res.status(400).send({ error: '该 Feed 未开启需要翻译' });
       }
+      if (!(await isTranslationEnabled(userId))) {
+        return res.status(400).send({ error: '请先在设置页配置并启用翻译服务' });
+      }
 
-      const result = await translateAllArticlesForFeed(feedId);
-      if (result.aborted && result.translated === 0) {
-        return res.status(429).send({
-          error: result.error || '翻译失败：额度不足或服务不可用',
-          ...result,
+      const job = await enqueueTranslateFeedAll(feedId);
+      if (!job) {
+        return res.status(503).send({
+          error: '翻译队列不可用（请检查 Redis），请稍后重试',
+          queued: false,
         });
       }
-      const message = result.aborted
-        ? `翻译中止：成功 ${result.translated} 篇，失败 ${result.failed} 篇。${result.error || ''}`
-        : `翻译完成：成功 ${result.translated} 篇，失败 ${result.failed} 篇`;
+
+      const progress = getTranslationProgress(userId, feedId);
       return {
-        message,
-        ...result,
+        queued: true,
+        jobId: String(job.id),
+        message: '已加入翻译队列，后台按最多 20 条/批异步翻译',
+        progress,
       };
     } catch (error) {
       req.log.error(error);
-      const message = error instanceof Error ? error.message : '翻译失败';
+      const message = error instanceof Error ? error.message : '翻译入队失败';
       const statusCode = /免费额度已用尽|429|限流/i.test(message) ? 429 : 500;
       return res.status(statusCode).send({ error: message });
+    }
+  });
+
+  // 查询 Feed / 当前用户翻译队列进度
+  fastify.get('/:id/translate/progress', async (req: any, res: any) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return res.status(401).send({ error: 'Authentication required' });
+      }
+      const decoded: any = await req.jwtVerify();
+      const userId = decoded.userId;
+      const feedId = parseInt(req.params.id as string);
+      if (!Number.isFinite(feedId)) {
+        return res.status(400).send({ error: '无效的 Feed ID' });
+      }
+
+      const existingFeed = await prisma.feed.findFirst({
+        where: { id: feedId, user_id: userId },
+        select: { id: true },
+      });
+      if (!existingFeed) {
+        return res.status(404).send({ error: 'Feed not found' });
+      }
+
+      return { progress: getTranslationProgress(userId, feedId) };
+    } catch (error) {
+      req.log.error(error);
+      return res.status(500).send({ error: 'Failed to load translation progress' });
+    }
+  });
+
+  // 注意：勿用 /translate/progress，会被 /:id 误匹配
+  fastify.get('/translation/progress', async (req: any, res: any) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return res.status(401).send({ error: 'Authentication required' });
+      }
+      const decoded: any = await req.jwtVerify();
+      const userId = decoded.userId;
+      const feedIdRaw = (req.query as { feedId?: string })?.feedId;
+      const feedId = feedIdRaw != null ? parseInt(String(feedIdRaw), 10) : null;
+      return {
+        progress: getTranslationProgress(
+          userId,
+          Number.isFinite(feedId as number) ? (feedId as number) : null,
+        ),
+      };
+    } catch (error) {
+      req.log.error(error);
+      return res.status(500).send({ error: 'Failed to load translation progress' });
     }
   });
 
@@ -688,7 +749,12 @@ const feedRoutes: FastifyPluginAsync = async (fastify) => {
             }
           }
 
-          await translateNewArticlesForFeed(feedId, insertedForTranslation);
+          if (insertedForTranslation.length) {
+            await enqueueTranslateNewArticles(
+              feedId,
+              insertedForTranslation.map((item) => item.id),
+            );
+          }
           await enqueueThemeMatchBatch(insertedForTranslation.map((item) => item.id));
 
           await prisma.feed.update({
@@ -967,7 +1033,12 @@ const feedRoutes: FastifyPluginAsync = async (fastify) => {
           });
         }
 
-        await translateNewArticlesForFeed(feedId, insertedForTranslation);
+        if (insertedForTranslation.length) {
+          await enqueueTranslateNewArticles(
+            feedId,
+            insertedForTranslation.map((item) => item.id),
+          );
+        }
         await enqueueThemeMatchBatch(insertedForTranslation.map((item) => item.id));
 
         await recordCrawlerTaskHistory({
@@ -1122,7 +1193,12 @@ const feedRoutes: FastifyPluginAsync = async (fastify) => {
           });
         }
 
-        await translateNewArticlesForFeed(feedId, insertedForTranslation);
+        if (insertedForTranslation.length) {
+          await enqueueTranslateNewArticles(
+            feedId,
+            insertedForTranslation.map((item) => item.id),
+          );
+        }
         await enqueueThemeMatchBatch(insertedForTranslation.map((item) => item.id));
 
         await recordCrawlerTaskHistory({

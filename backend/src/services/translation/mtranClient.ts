@@ -1,7 +1,10 @@
+import { mapWithConcurrency, normalizeBatchText } from './batchUtils';
 import {
   getEffectiveTranslationConfig,
   type TranslationConfig,
 } from './translationConfig';
+
+const DEFAULT_BATCH_CONCURRENCY = 5;
 
 const MAX_TEXT_LENGTH = 4000;
 
@@ -89,6 +92,27 @@ export async function mtranTranslateEnToZh(config: TranslationConfig, text: stri
   }
 
   return chunks.join('');
+}
+
+/** 本机服务无批量接口时，同批有限并发逐条翻译 */
+export async function mtranTranslateEnToZhBatch(
+  config: TranslationConfig,
+  texts: string[],
+): Promise<string[]> {
+  if (!texts.length) return [];
+  const concurrency = Math.max(
+    1,
+    Math.min(
+      8,
+      Number(process.env.MTRAN_TRANSLATE_BATCH_CONCURRENCY || DEFAULT_BATCH_CONCURRENCY) ||
+        DEFAULT_BATCH_CONCURRENCY,
+    ),
+  );
+  return mapWithConcurrency(texts, concurrency, async (text) => {
+    const normalized = normalizeBatchText(text);
+    if (!normalized) return '';
+    return mtranTranslateEnToZh(config, normalized);
+  });
 }
 
 export async function pingMtranService(config: TranslationConfig): Promise<void> {

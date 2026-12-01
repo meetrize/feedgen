@@ -1,26 +1,18 @@
 import { getPrisma } from '../../server';
 import { addThemeMatchJob } from '../theme/themeMatchQueue';
-import { getEffectiveTranslationConfig } from './translationConfig';
-import { isTranslationEnabled, textTranslateEnToZh } from './translateClient';
+import { isTranslationEnabled, textTranslateEnToZh, textTranslateEnToZhBatch } from './translateClient';
+import {
+  markTranslationDone,
+  markTranslationFailed,
+  markTranslationRunning,
+  updateTranslationProgress,
+} from './translationProgress';
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/** OpenAI/DeepSeek 网页桥批量翻译时，文章之间再额外歇一会 */
-async function pauseBetweenBatchArticles(userId: number, index: number): Promise<void> {
-  if (index <= 0) return;
-  const config = await getEffectiveTranslationConfig(userId);
-  if (config?.provider !== 'openai' && config?.provider !== 'gemini') return;
-  const extraMs = Math.max(
-    0,
-    Number(process.env.TRANSLATE_BATCH_ARTICLE_GAP_MS || (config.provider === 'openai' ? 4000 : 0)) ||
-      0,
-  );
-  if (extraMs > 0) {
-    await sleep(extraMs);
-  }
-}
+export type TranslateBatchOptions = {
+  feedId?: number;
+  feedTitle?: string | null;
+  jobType?: 'new_articles' | 'feed_all';
+};
 
 export type NewArticleForTranslation = {
   id: number;
@@ -48,54 +40,263 @@ export type TranslateArticleResult = {
   description_zh: string | null;
 };
 
+export type TranslateFeedResult = {
+  total: number;
+  translated: number;
+  failed: number;
+  aborted?: boolean;
+  error?: string | null;
+};
+
+function isFatalTranslationError(error: unknown): boolean {
+  const err = error as { quotaExceeded?: boolean; message?: string };
+  if (err?.quotaExceeded) return true;
+  const msg = String(err?.message || error || '');
+  return /免费额度已用尽|quota|请先在设置页配置|翻译功能已关闭/i.test(msg);
+}
+
+async function resolveFeedTranslationContext(feedId: number): Promise<{
+  userId: number;
+  feedTitle: string | null;
+} | null> {
+  const prisma = await getPrisma();
+  const feed = await prisma.feed.findUnique({
+    where: { id: feedId },
+    select: { needs_translation: true, user_id: true, title: true },
+  });
+  if (!feed?.needs_translation) return null;
+  if (feed.user_id == null) {
+    console.warn(`[Translation] Feed ${feedId} 无所属用户，跳过翻译`);
+    return null;
+  }
+  if (!(await isTranslationEnabled(feed.user_id))) {
+    console.warn(`[Translation] 用户 ${feed.user_id} 未配置翻译，Feed ${feedId} 跳过翻译`);
+    return null;
+  }
+  return { userId: feed.user_id, feedTitle: feed.title || null };
+}
+
+/**
+ * 批量翻译文章标题/摘要并回写。
+ * 文案按去重后批量提交（默认每批最多 20 条，不足则一次提交实际条数）。
+ */
+async function translateArticlesBatch(
+  userId: number,
+  articles: NewArticleForTranslation[],
+  options?: TranslateBatchOptions,
+): Promise<TranslateFeedResult> {
+  if (!articles.length) {
+    return { total: 0, translated: 0, failed: 0 };
+  }
+
+  const feedId = options?.feedId;
+  const jobType = options?.jobType || 'new_articles';
+  const reportProgress = Number.isInteger(feedId) && (feedId as number) > 0;
+
+  const prisma = await getPrisma();
+  type FieldKind = 'title' | 'description';
+  type FieldRef = { articleId: number; kind: FieldKind };
+
+  const uniqueTexts: string[] = [];
+  const textIndex = new Map<string, number>();
+  const fieldRefs: Array<FieldRef & { textIndex: number }> = [];
+
+  const remember = (articleId: number, kind: FieldKind, raw: string) => {
+    const text = String(raw || '').trim();
+    if (!text) return;
+    let idx = textIndex.get(text);
+    if (idx == null) {
+      idx = uniqueTexts.length;
+      uniqueTexts.push(text);
+      textIndex.set(text, idx);
+    }
+    fieldRefs.push({ articleId, kind, textIndex: idx });
+  };
+
+  for (const article of articles) {
+    remember(article.id, 'title', article.title);
+    if (article.description) {
+      const plain = stripHtmlTags(article.description);
+      if (plain) remember(article.id, 'description', plain);
+    }
+  }
+
+  if (!uniqueTexts.length) {
+    if (reportProgress) {
+      markTranslationDone({
+        userId,
+        feedId: feedId as number,
+        translatedArticles: 0,
+        failedArticles: 0,
+        total: 0,
+      });
+    }
+    return { total: articles.length, translated: 0, failed: 0 };
+  }
+
+  console.log(
+    `[Translation] 用户 ${userId} 批量翻译 ${articles.length} 篇（去重后 ${uniqueTexts.length} 条文案）`,
+  );
+
+  if (reportProgress) {
+    markTranslationRunning({
+      userId,
+      feedId: feedId as number,
+      feedTitle: options?.feedTitle ?? null,
+      jobType,
+      total: uniqueTexts.length,
+    });
+  }
+
+  let translations: string[];
+  try {
+    translations = await textTranslateEnToZhBatch(userId, uniqueTexts, {
+      onChunk: (info) => {
+        if (!reportProgress) return;
+        updateTranslationProgress({
+          userId,
+          feedId: feedId as number,
+          processed: info.processed,
+          total: info.total,
+        });
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`[Translation] 批量翻译失败:`, message);
+    if (isFatalTranslationError(error)) {
+      if (reportProgress) {
+        markTranslationFailed({ userId, feedId: feedId as number, error: message });
+      }
+      return {
+        total: articles.length,
+        translated: 0,
+        failed: articles.length,
+        aborted: true,
+        error: message,
+      };
+    }
+    // 非致命：降级逐条，尽量多译几篇
+    translations = [];
+    for (let i = 0; i < uniqueTexts.length; i += 1) {
+      const text = uniqueTexts[i]!;
+      try {
+        translations.push(await textTranslateEnToZh(userId, text));
+      } catch (singleError) {
+        translations.push('');
+        if (isFatalTranslationError(singleError)) {
+          const fatalMsg =
+            singleError instanceof Error ? singleError.message : String(singleError);
+          if (reportProgress) {
+            markTranslationFailed({ userId, feedId: feedId as number, error: fatalMsg });
+          }
+          return {
+            total: articles.length,
+            translated: 0,
+            failed: articles.length,
+            aborted: true,
+            error: fatalMsg,
+          };
+        }
+      }
+      if (reportProgress) {
+        updateTranslationProgress({
+          userId,
+          feedId: feedId as number,
+          processed: i + 1,
+          total: uniqueTexts.length,
+        });
+      }
+    }
+  }
+
+  if (translations.length !== uniqueTexts.length) {
+    throw new Error(
+      `批量翻译条数不匹配：期望 ${uniqueTexts.length}，实际 ${translations.length}`,
+    );
+  }
+
+  const byArticle = new Map<number, { title_zh?: string | null; description_zh?: string | null }>();
+  for (const ref of fieldRefs) {
+    const zh = String(translations[ref.textIndex] || '').trim();
+    if (!zh) continue;
+    const slot = byArticle.get(ref.articleId) || {};
+    if (ref.kind === 'title') {
+      slot.title_zh = zh.slice(0, 500);
+    } else {
+      slot.description_zh = zh;
+    }
+    byArticle.set(ref.articleId, slot);
+  }
+
+  let translated = 0;
+  let failed = 0;
+  for (const article of articles) {
+    const patch = byArticle.get(article.id);
+    if (!patch || (!patch.title_zh && !patch.description_zh)) {
+      failed += 1;
+      continue;
+    }
+    try {
+      await prisma.article.update({
+        where: { id: article.id },
+        data: {
+          ...(patch.title_zh != null ? { title_zh: patch.title_zh } : {}),
+          ...(patch.description_zh != null ? { description_zh: patch.description_zh } : {}),
+          updated_at: new Date(),
+        },
+      });
+      translated += 1;
+      try {
+        await addThemeMatchJob(article.id);
+      } catch (error) {
+        console.warn(
+          `[Translation] 文章 ${article.id} 译后主题再匹配入队失败:`,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    } catch (error) {
+      failed += 1;
+      console.warn(
+        `[Translation] 文章 ${article.id} 回写失败:`,
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  console.log(`[Translation] 批量翻译完成：成功 ${translated}/${articles.length}，失败 ${failed}`);
+  if (reportProgress) {
+    markTranslationDone({
+      userId,
+      feedId: feedId as number,
+      translatedArticles: translated,
+      failedArticles: failed,
+      total: uniqueTexts.length,
+    });
+  }
+  return { total: articles.length, translated, failed };
+}
+
 async function translateSingleArticle(
   userId: number,
   articleId: number,
   title: string,
   description: string | null,
 ): Promise<TranslateArticleResult> {
+  const result = await translateArticlesBatch(userId, [
+    { id: articleId, title, description },
+  ]);
+  if (result.aborted && result.translated === 0) {
+    throw new Error(result.error || '翻译失败');
+  }
   const prisma = await getPrisma();
-  const normalizedTitle = title.trim();
-  const titleZh = normalizedTitle ? await textTranslateEnToZh(userId, normalizedTitle) : null;
-  let descriptionZh: string | null = null;
-
-  if (description) {
-    const plain = stripHtmlTags(description);
-    if (plain) {
-      // 很多源（如美联储）标题与摘要完全相同，避免同一提示词请求两次
-      if (normalizedTitle && plain === normalizedTitle) {
-        descriptionZh = titleZh;
-      } else {
-        descriptionZh = await textTranslateEnToZh(userId, plain);
-      }
-    }
-  }
-
-  const normalizedTitleZh = titleZh ? titleZh.slice(0, 500) : null;
-  await prisma.article.update({
+  const updated = await prisma.article.findUnique({
     where: { id: articleId },
-    data: {
-      title_zh: normalizedTitleZh,
-      description_zh: descriptionZh,
-      updated_at: new Date(),
-    },
+    select: { title_zh: true, description_zh: true },
   });
-
-  // 主题匹配语料含 title_zh / description_zh；译后必须再跑一遍，否则中文关键词挂不上
-  if (normalizedTitleZh || descriptionZh) {
-    try {
-      await addThemeMatchJob(articleId);
-    } catch (error) {
-      console.warn(
-        `[Translation] 文章 ${articleId} 译后主题再匹配入队失败:`,
-        error instanceof Error ? error.message : String(error),
-      );
-    }
-  }
-
   return {
-    title_zh: normalizedTitleZh,
-    description_zh: descriptionZh,
+    title_zh: updated?.title_zh ?? null,
+    description_zh: updated?.description_zh ?? null,
   };
 }
 
@@ -132,77 +333,63 @@ export async function translateArticleForUser(
   return translateSingleArticle(userId, article.id, article.title, article.description);
 }
 
+/** 爬取新增文章翻译（供队列 Worker 调用） */
 export async function translateNewArticlesForFeed(
   feedId: number,
   articles: NewArticleForTranslation[],
-): Promise<void> {
-  if (!articles.length) return;
+): Promise<TranslateFeedResult> {
+  if (!articles.length) return { total: 0, translated: 0, failed: 0 };
+
+  const ctx = await resolveFeedTranslationContext(feedId);
+  if (!ctx) return { total: articles.length, translated: 0, failed: 0 };
+
+  console.log(
+    `[Translation] Feed ${feedId} 开始批量翻译 ${articles.length} 篇新文章（用户 ${ctx.userId}）`,
+  );
+  return translateArticlesBatch(ctx.userId, articles, {
+    feedId,
+    feedTitle: ctx.feedTitle,
+    jobType: 'new_articles',
+  });
+}
+
+/** 按 articleIds 加载后批量翻译（队列 new_articles） */
+export async function translateArticlesByIdsForFeed(
+  feedId: number,
+  articleIds: number[],
+): Promise<TranslateFeedResult> {
+  const uniqueIds = [...new Set(articleIds.filter((id) => Number.isInteger(id) && id > 0))];
+  if (!uniqueIds.length) return { total: 0, translated: 0, failed: 0 };
+
+  const ctx = await resolveFeedTranslationContext(feedId);
+  if (!ctx) return { total: uniqueIds.length, translated: 0, failed: 0 };
 
   const prisma = await getPrisma();
-  const feed = await prisma.feed.findUnique({
-    where: { id: feedId },
-    select: { needs_translation: true, user_id: true },
+  const rows = await prisma.article.findMany({
+    where: { feed_id: feedId, id: { in: uniqueIds } },
+    select: { id: true, title: true, description: true },
   });
-  if (!feed?.needs_translation) return;
-
-  const userId = feed.user_id;
-  if (userId == null) {
-    console.warn(`[Translation] Feed ${feedId} 无所属用户，跳过翻译`);
-    return;
-  }
-  if (!(await isTranslationEnabled(userId))) {
-    console.warn(`[Translation] 用户 ${userId} 未配置翻译，Feed ${feedId} 跳过翻译`);
-    return;
-  }
-
-  console.log(`[Translation] Feed ${feedId} 开始翻译 ${articles.length} 篇新文章（用户 ${userId}）`);
-  let successCount = 0;
-
-  for (let i = 0; i < articles.length; i += 1) {
-    const article = articles[i]!;
-    try {
-      await pauseBetweenBatchArticles(userId, i);
-      await translateSingleArticle(userId, article.id, article.title, article.description);
-      successCount++;
-    } catch (error) {
-      console.warn(
-        `[Translation] 文章 ${article.id} 翻译失败:`,
-        error instanceof Error ? error.message : String(error),
-      );
-    }
-  }
-
-  console.log(`[Translation] Feed ${feedId} 翻译完成：${successCount}/${articles.length}`);
+  return translateArticlesBatch(
+    ctx.userId,
+    rows.map((row: { id: number; title: string; description: string | null }) => ({
+      id: row.id,
+      title: row.title,
+      description: row.description,
+    })),
+    {
+      feedId,
+      feedTitle: ctx.feedTitle,
+      jobType: 'new_articles',
+    },
+  );
 }
 
-export type TranslateFeedResult = {
-  total: number;
-  translated: number;
-  failed: number;
-  aborted?: boolean;
-  error?: string | null;
-};
-
-function isFatalTranslationError(error: unknown): boolean {
-  const err = error as { quotaExceeded?: boolean; message?: string };
-  if (err?.quotaExceeded) return true;
-  const msg = String(err?.message || error || '');
-  return /免费额度已用尽|quota|请先在设置页配置|翻译功能已关闭/i.test(msg);
-}
-
-function isRateLimitTranslationError(error: unknown): boolean {
-  const err = error as { rateLimited?: boolean; statusCode?: number; message?: string };
-  if (err?.rateLimited) return true;
-  if (err?.statusCode === 429) return true;
-  const msg = String(err?.message || error || '');
-  return /queue full|rate.?limit|too many requests|限流/i.test(msg);
-}
-
+/** Feed 全量翻译（队列 feed_all / 兼容旧同步调用） */
 export async function translateAllArticlesForFeed(feedId: number): Promise<TranslateFeedResult> {
   const prisma = await getPrisma();
   const feed = await prisma.feed.findUnique({
     where: { id: feedId },
-    select: { needs_translation: true, user_id: true },
+    select: { needs_translation: true, user_id: true, title: true },
   });
   if (!feed) {
     throw new Error('Feed 不存在');
@@ -229,55 +416,20 @@ export async function translateAllArticlesForFeed(feedId: number): Promise<Trans
     return { total: 0, translated: 0, failed: 0 };
   }
 
-  console.log(`[Translation] Feed ${feedId} 手动触发全量翻译，共 ${articles.length} 篇（用户 ${userId}）`);
-  let translated = 0;
-  let failed = 0;
-  let aborted = false;
-  let fatalError: string | null = null;
-  let consecutiveRateLimits = 0;
-
-  for (let i = 0; i < articles.length; i += 1) {
-    const article = articles[i]!;
-    try {
-      await pauseBetweenBatchArticles(userId, i);
-      await translateSingleArticle(userId, article.id, article.title, article.description);
-      translated++;
-      consecutiveRateLimits = 0;
-    } catch (error) {
-      failed++;
-      const message = error instanceof Error ? error.message : String(error);
-      console.warn(`[Translation] 文章 ${article.id} 翻译失败:`, message);
-      if (isFatalTranslationError(error)) {
-        aborted = true;
-        fatalError = message;
-        break;
-      }
-      if (isRateLimitTranslationError(error)) {
-        consecutiveRateLimits += 1;
-        // 连续限流时加长冷却，避免继续打爆 DeepSeek 网页桥
-        const coolDown = Math.min(30000, 5000 * consecutiveRateLimits);
-        console.warn(`[Translation] 连续限流 ${consecutiveRateLimits} 次，冷却 ${coolDown}ms`);
-        await sleep(coolDown);
-        if (consecutiveRateLimits >= 5) {
-          aborted = true;
-          fatalError = message;
-          break;
-        }
-      } else {
-        consecutiveRateLimits = 0;
-      }
-    }
-  }
-
   console.log(
-    `[Translation] Feed ${feedId} 全量翻译完成：${translated}/${articles.length}，失败 ${failed}` +
-      (aborted ? `（中止：${fatalError}）` : ''),
+    `[Translation] Feed ${feedId} 全量批量翻译，共 ${articles.length} 篇（用户 ${userId}）`,
   );
-  return {
-    total: articles.length,
-    translated,
-    failed,
-    aborted,
-    error: fatalError,
-  };
+  return translateArticlesBatch(
+    userId,
+    articles.map((article: { id: number; title: string; description: string | null }) => ({
+      id: article.id,
+      title: article.title,
+      description: article.description,
+    })),
+    {
+      feedId,
+      feedTitle: feed.title || null,
+      jobType: 'feed_all',
+    },
+  );
 }

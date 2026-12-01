@@ -13,6 +13,7 @@ import { startFulltextWorker } from './services/fulltext/fulltextQueue';
 import { startImportanceWorker } from './services/importance/importanceQueue';
 import { startJobScheduler } from './services/jobs/jobScheduler';
 import { startThemeMatchWorker } from './services/theme/themeMatchQueue';
+import { startTranslationWorker } from './services/translation/translationQueue';
 import { migrateLegacyGlobalConfigToAdmins } from './services/translation/translationConfig';
 import { startCrawlerWorker, startScheduler } from './workers/crawlerWorker';
 
@@ -48,6 +49,9 @@ async function main() {
 
     // 用户订阅主题关键词匹配
     startThemeMatchWorker();
+
+    // 文章标题/摘要异步批量翻译
+    startTranslationWorker();
 
     // 文章查重 / 正文抓取队列 + 系统定时任务台
     startDedupWorker();

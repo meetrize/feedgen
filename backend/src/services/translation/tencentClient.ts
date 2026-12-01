@@ -78,3 +78,49 @@ export async function tencentTranslateEnToZh(userId: number, config: Translation
 
   return chunks.join('');
 }
+
+/** 腾讯云 TextTranslateBatch；调用方控制每批条数（通常 ≤20） */
+export async function tencentTranslateEnToZhBatch(
+  userId: number,
+  config: TranslationConfig,
+  texts: string[],
+): Promise<string[]> {
+  if (!texts.length) return [];
+  const normalized = texts.map((text) => normalizeText(text));
+  if (normalized.every((text) => !text)) {
+    return normalized.map(() => '');
+  }
+
+  // 空串不能进 SourceTextList，先占位再填回
+  const nonEmptyIndexes: number[] = [];
+  const sourceList: string[] = [];
+  normalized.forEach((text, index) => {
+    if (!text) return;
+    if (text.length > MAX_TEXT_LENGTH) {
+      throw new Error(`腾讯批量翻译单条过长（>${MAX_TEXT_LENGTH}），请缩短后再试`);
+    }
+    nonEmptyIndexes.push(index);
+    sourceList.push(text);
+  });
+
+  const client = await getClient(userId, config);
+  const response = await client.TextTranslateBatch({
+    SourceTextList: sourceList,
+    Source: 'en',
+    Target: 'zh',
+    ProjectId: 0,
+  });
+
+  const targetList = Array.isArray(response?.TargetTextList) ? response.TargetTextList : [];
+  if (targetList.length !== sourceList.length) {
+    throw new Error(
+      `腾讯批量翻译条数不匹配：期望 ${sourceList.length}，实际 ${targetList.length}`,
+    );
+  }
+
+  const out = normalized.map(() => '');
+  nonEmptyIndexes.forEach((originalIndex, i) => {
+    out[originalIndex] = String(targetList[i] || '').trim();
+  });
+  return out;
+}

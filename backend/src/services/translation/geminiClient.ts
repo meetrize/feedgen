@@ -3,6 +3,7 @@ import {
   isLocalProxyAvailable,
   withAxiosProxy,
 } from '../proxyConfig';
+import { normalizeBatchText, parseTranslatedJsonArray } from './batchUtils';
 import {
   getEffectiveTranslationConfig,
   type TranslationConfig,
@@ -124,6 +125,22 @@ function buildPrompt(text: string): string {
   ].join('\n');
 }
 
+function buildBatchPrompt(texts: string[]): string {
+  return [
+    'You are a professional translator.',
+    'Translate each English string into Simplified Chinese.',
+    'Input is a JSON array of strings.',
+    'Rules:',
+    '- Output ONLY a JSON array of Chinese strings',
+    '- Keep the same length and order as the input',
+    '- Do not add explanations, markdown fences, or extra keys',
+    '- Keep the original meaning and tone',
+    '',
+    'Input:',
+    JSON.stringify(texts),
+  ].join('\n');
+}
+
 async function translateOnce(apiKey: string, text: string): Promise<string> {
   const model = getModel();
   const url = `${getApiBase()}/models/${encodeURIComponent(model)}:generateContent`;
@@ -240,6 +257,110 @@ export async function geminiTranslateEnToZh(config: TranslationConfig, text: str
     chunks.push(await translateChunk(apiKey, chunk));
   }
   return chunks.join('');
+}
+
+async function translateBatchOnce(apiKey: string, texts: string[]): Promise<string[]> {
+  const model = getModel();
+  const url = `${getApiBase()}/models/${encodeURIComponent(model)}:generateContent`;
+  const useProxy = await isLocalProxyAvailable();
+  if (!useProxy) {
+    console.warn('[GeminiTranslate] 本机 7890 代理不可用，将尝试直连 Gemini API');
+  }
+
+  const body = {
+    contents: [
+      {
+        role: 'user',
+        parts: [{ text: buildBatchPrompt(texts) }],
+      },
+    ],
+    generationConfig: {
+      temperature: 0.1,
+      thinkingConfig: {
+        thinkingBudget: 0,
+      },
+    },
+  };
+
+  const requestConfig = withAxiosProxy(
+    {
+      timeout: 120000,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      validateStatus: () => true,
+    },
+    useProxy,
+  );
+
+  const response = await axios.post(url, body, requestConfig);
+  const status = response.status;
+  const payload = response.data;
+
+  if (status === 429) {
+    const message = String(payload?.error?.message || payload?.message || `HTTP ${status}`);
+    const quotaExceeded = /quota|exceeded your current quota|free_tier/i.test(message);
+    const err = new Error(
+      quotaExceeded
+        ? 'Gemini 免费额度已用尽，请稍后再试或更换 API Key / 升级套餐'
+        : `Gemini 触发限流（429），请稍后重试`,
+    );
+    (err as any).statusCode = 429;
+    (err as any).quotaExceeded = quotaExceeded;
+    (err as any).detail = message.slice(0, 500);
+    throw err;
+  }
+
+  if (status < 200 || status >= 300) {
+    const message =
+      payload?.error?.message ||
+      payload?.message ||
+      (typeof payload === 'string' ? payload : '') ||
+      `HTTP ${status}`;
+    throw new Error(`Gemini 批量翻译失败：${message}`);
+  }
+
+  return parseTranslatedJsonArray(extractTranslatedText(payload), texts.length);
+}
+
+export async function geminiTranslateEnToZhBatch(
+  config: TranslationConfig,
+  texts: string[],
+): Promise<string[]> {
+  const apiKey = resolveGeminiApiKey(config);
+  if (!apiKey) {
+    throw new Error('请先在设置页配置 Gemini API Key，或设置环境变量 GEMINI_API_KEY');
+  }
+  if (!texts.length) return [];
+
+  const normalized = texts.map((text) => normalizeBatchText(text));
+  if (normalized.every((text) => !text)) {
+    return normalized.map(() => '');
+  }
+
+  return rateLimiter.schedule(async () => {
+    let lastError: Error | null = null;
+    for (let attempt = 0; attempt < MAX_RETRIES_ON_429; attempt += 1) {
+      try {
+        const translated = await translateBatchOnce(apiKey, normalized);
+        return translated.map((item, index) => (normalized[index] ? item : ''));
+      } catch (err: any) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+        if (err?.quotaExceeded) throw lastError;
+        if (err?.statusCode === 429 && attempt < MAX_RETRIES_ON_429 - 1) {
+          const backoff = 1500 * (attempt + 1);
+          console.warn(
+            `[GeminiTranslate] 批量 429，${backoff}ms 后重试 (${attempt + 1}/${MAX_RETRIES_ON_429 - 1})`,
+          );
+          await sleep(backoff);
+          continue;
+        }
+        throw lastError;
+      }
+    }
+    throw lastError || new Error('Gemini 批量翻译失败');
+  });
 }
 
 export async function getGeminiConfigOrThrow(userId: number): Promise<TranslationConfig> {

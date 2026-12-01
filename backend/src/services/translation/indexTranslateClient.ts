@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { mapWithConcurrency, normalizeBatchText } from './batchUtils';
 import {
   getEffectiveTranslationConfig,
   type TranslationConfig,
@@ -238,6 +239,27 @@ export async function indexTranslateEnToZh(
   // 多分片时并行走限流队列，由 concurrency + minInterval 控制速率
   const chunks = await Promise.all(parts.map((chunk) => translateChunk(config, chunk)));
   return chunks.join('');
+}
+
+/** Index 无批量接口：同批有限并发，仍走内部限流器 */
+export async function indexTranslateEnToZhBatch(
+  config: TranslationConfig,
+  texts: string[],
+): Promise<string[]> {
+  if (!texts.length) return [];
+  const concurrency = Math.max(
+    1,
+    Math.min(
+      MAX_CONCURRENCY,
+      Number(process.env.INDEX_TRANSLATE_BATCH_CONCURRENCY || DEFAULT_CONCURRENCY) ||
+        DEFAULT_CONCURRENCY,
+    ),
+  );
+  return mapWithConcurrency(texts, concurrency, async (text) => {
+    const normalized = normalizeBatchText(text);
+    if (!normalized) return '';
+    return indexTranslateEnToZh(config, normalized);
+  });
 }
 
 export async function getIndexTranslateConfigOrThrow(userId: number): Promise<TranslationConfig> {
