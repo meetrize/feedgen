@@ -4849,6 +4849,53 @@ function getVipTrackPercent(value, min, max) {
   return ((safeValue - min) / (max - min)) * 100;
 }
 
+const SITE_COOKIES_STORAGE_KEY = 'feedgen_visual_parser_site_cookies';
+
+function listSavedSiteCookies() {
+  try {
+    const raw = localStorage.getItem(SITE_COOKIES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return [];
+    return Object.entries(parsed)
+      .map(([hostname, value]) => {
+        if (typeof value === 'string' && value.trim()) {
+          return { hostname, cookie: value.trim(), sourceUrl: '', savedAt: '' };
+        }
+        if (value && typeof value === 'object' && typeof value.cookie === 'string' && value.cookie.trim()) {
+          return {
+            hostname,
+            cookie: value.cookie.trim(),
+            sourceUrl: String(value.sourceUrl || '').trim(),
+            savedAt: String(value.savedAt || '').trim(),
+          };
+        }
+        return null;
+      })
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function formatSavedCookieOptionLabel(item) {
+  const host = String(item?.hostname || '').trim() || '未知站点';
+  const sourceUrl = String(item?.sourceUrl || '').trim();
+  if (sourceUrl) {
+    const shortUrl = sourceUrl.length > 64 ? `${sourceUrl.slice(0, 64)}…` : sourceUrl;
+    return `${host} · ${shortUrl}`;
+  }
+  return `${host}（本地已保存 Cookie）`;
+}
+
+function hostnameFromUrl(url) {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 async function editFeed(feedData) {
   const headers = authHeaders();
   if (!headers) return;
@@ -4871,6 +4918,12 @@ async function editFeed(feedData) {
       <input id="reader-feed-edit-favicon" type="url" placeholder="https://example.com/favicon.ico" style="flex:1;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;">
       <button type="button" id="reader-feed-edit-favicon-fetch" style="flex-shrink:0;height:34px;padding:0 12px;border:1px solid #d0d7de;background:#fff;color:#1f3344;border-radius:6px;cursor:pointer;white-space:nowrap;">自动获取</button>
     </div>
+    <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">登录 Cookie</label>
+    <select id="reader-feed-edit-cookie" style="width:100%;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;background:#fff;">
+      <option value="">不修改当前 Cookie</option>
+      <option value="__clear__">清除 Cookie</option>
+    </select>
+    <p id="reader-feed-edit-cookie-hint" style="margin:4px 0 0;font-size:12px;color:#7a8794;">可选择智能网页解析里已保存的站点 Cookie（带网址标识，避免选错）</p>
     <label style="display:block;margin:12px 0 6px;color:#4c6072;font-size:13px;">分组</label>
     <select id="reader-feed-edit-group" style="width:100%;height:34px;padding:0 10px;border:1px solid #d0d7de;border-radius:6px;box-sizing:border-box;background:#fff;">
       <option value="">未分组</option>
@@ -4912,6 +4965,8 @@ async function editFeed(feedData) {
   const urlEl = dialog.querySelector('#reader-feed-edit-url');
   const faviconInput = dialog.querySelector('#reader-feed-edit-favicon');
   const faviconFetchBtn = dialog.querySelector('#reader-feed-edit-favicon-fetch');
+  const cookieSelect = dialog.querySelector('#reader-feed-edit-cookie');
+  const cookieHintEl = dialog.querySelector('#reader-feed-edit-cookie-hint');
   const groupSelect = dialog.querySelector('#reader-feed-edit-group');
   const intervalInput = dialog.querySelector('#reader-feed-edit-interval');
   const intervalValueEl = dialog.querySelector('#reader-feed-edit-interval-value');
@@ -4924,6 +4979,8 @@ async function editFeed(feedData) {
     !(urlEl instanceof HTMLElement) ||
     !(faviconInput instanceof HTMLInputElement) ||
     !(faviconFetchBtn instanceof HTMLButtonElement) ||
+    !(cookieSelect instanceof HTMLSelectElement) ||
+    !(cookieHintEl instanceof HTMLElement) ||
     !(groupSelect instanceof HTMLSelectElement) ||
     !(intervalInput instanceof HTMLInputElement) ||
     !(intervalValueEl instanceof HTMLElement) ||
@@ -4972,10 +5029,21 @@ async function editFeed(feedData) {
   const initialName = String(feedData.title || '').trim();
   const initialFavicon = String(feedData.favicon_url || '').trim();
   const feedSiteUrl = String(feedData.url || '').trim();
+  const feedHost = hostnameFromUrl(feedSiteUrl);
   const initialGroupId = feedData.groupId == null ? '' : String(feedData.groupId);
   const initialInterval = ensureValidIntervalValue(feedData.updateInterval || 1800);
   const initialUseProxy = feedData.useProxy === true;
   const initialNeedsTranslation = feedData.needsTranslation === true;
+  const savedCookies = listSavedSiteCookies().sort((a, b) => {
+    const score = (item) => {
+      const host = String(item.hostname || '').toLowerCase();
+      if (!feedHost) return 2;
+      if (host === feedHost) return 0;
+      if (host.endsWith('.' + feedHost) || feedHost.endsWith('.' + host)) return 1;
+      return 2;
+    };
+    return score(a) - score(b);
+  });
 
   nameInput.value = initialName;
   if (feedSiteUrl) {
@@ -4984,6 +5052,19 @@ async function editFeed(feedData) {
     urlEl.textContent = '暂无地址';
   }
   faviconInput.value = initialFavicon;
+  cookieSelect.innerHTML = '<option value="">不修改当前 Cookie</option><option value="__clear__">清除 Cookie</option>';
+  savedCookies.forEach((item) => {
+    const option = document.createElement('option');
+    option.value = item.hostname;
+    option.textContent = formatSavedCookieOptionLabel(item);
+    cookieSelect.appendChild(option);
+  });
+  if (feedHost && savedCookies.some((item) => item.hostname === feedHost)) {
+    cookieSelect.value = feedHost;
+  }
+  cookieHintEl.textContent = savedCookies.length
+    ? `共 ${savedCookies.length} 条本地 Cookie；优先展示与当前 Feed 同域名的项`
+    : '暂无本地 Cookie。请先在智能网页解析中登录并点「保存Cookie」';
   intervalInput.value = String(initialInterval);
   renderIntervalHint(initialInterval);
   await loadGroupsForSelect();
@@ -5059,6 +5140,18 @@ async function editFeed(feedData) {
     const nextUseProxy = useProxyInput instanceof HTMLInputElement && useProxyInput.value === '1';
     const needsTranslationInput = dialog.querySelector('#reader-feed-edit-needs-translation');
     const nextNeedsTranslation = needsTranslationInput instanceof HTMLInputElement && needsTranslationInput.checked;
+    const cookieChoice = String(cookieSelect.value || '').trim();
+    let nextAuthCookie = undefined;
+    if (cookieChoice === '__clear__') {
+      nextAuthCookie = null;
+    } else if (cookieChoice) {
+      const matched = savedCookies.find((item) => item.hostname === cookieChoice);
+      if (!matched?.cookie) {
+        msgEl.textContent = '所选 Cookie 不存在或已失效，请重新选择';
+        return;
+      }
+      nextAuthCookie = matched.cookie;
+    }
     if (!cleanName) {
       msgEl.textContent = 'Feed 名称不能为空';
       return;
@@ -5071,17 +5164,21 @@ async function editFeed(feedData) {
     confirmBtn.textContent = '保存中...';
     msgEl.textContent = '';
     try {
+      const payload = {
+        name: cleanName,
+        favicon_url: nextFavicon || null,
+        group_id: Number.isFinite(nextGroupId) ? nextGroupId : null,
+        update_interval: nextInterval,
+        use_proxy: nextUseProxy,
+        needs_translation: nextNeedsTranslation,
+      };
+      if (nextAuthCookie !== undefined) {
+        payload.auth_cookie = nextAuthCookie;
+      }
       const res = await fetch(`${API_BASE_URL}/feeds/${feedData.id}`, {
         method: 'PUT',
         headers,
-        body: JSON.stringify({
-          name: cleanName,
-          favicon_url: nextFavicon || null,
-          group_id: Number.isFinite(nextGroupId) ? nextGroupId : null,
-          update_interval: nextInterval,
-          use_proxy: nextUseProxy,
-          needs_translation: nextNeedsTranslation,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Feed 修改失败');

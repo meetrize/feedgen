@@ -701,7 +701,8 @@ async function ensureTargetReachable(
 async function crawlVisualFeed(feed: any, onLogLine?: (line: CrawlLogLine) => void): Promise<ManualCrawlResult> {
   const { crawlWithVisualSelectors } = await import('../services/visualCrawler');
   const rules = { ...(feed.selector_rules as any) };
-  if (!rules?.authCookie && feed.auth_cookie) {
+  // 优先使用 feed.auth_cookie，避免 selector_rules 中残留旧 Cookie 覆盖新登录态
+  if (feed.auth_cookie) {
     rules.authCookie = feed.auth_cookie;
   }
   const startedAt = new Date();

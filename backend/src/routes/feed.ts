@@ -257,6 +257,7 @@ const feedRoutes: FastifyPluginAsync = async (fastify) => {
         sort_order,
         use_proxy,
         needs_translation,
+        auth_cookie,
       } = req.body as {
         name?: string;
         targetUrl?: string;
@@ -274,6 +275,7 @@ const feedRoutes: FastifyPluginAsync = async (fastify) => {
         sort_order?: number;
         use_proxy?: boolean;
         needs_translation?: boolean;
+        auth_cookie?: string | null;
       };
 
       // 检查feed是否属于当前用户
@@ -377,6 +379,28 @@ const feedRoutes: FastifyPluginAsync = async (fastify) => {
       }
       if (typeof needs_translation === 'boolean') {
         updateData.needs_translation = needs_translation;
+      }
+      if (auth_cookie !== undefined) {
+        const trimmedCookie =
+          auth_cookie == null || auth_cookie === ''
+            ? null
+            : String(auth_cookie).trim().slice(0, 8000) || null;
+        updateData.auth_cookie = trimmedCookie;
+        if (trimmedCookie) {
+          updateData.anti_bot_status = 'normal';
+          updateData.anti_bot_detected_at = null;
+          updateData.anti_bot_message = null;
+        }
+        // 同步 selector_rules.authCookie，避免规则里旧 Cookie 覆盖列字段
+        const baseRules =
+          updateData.selector_rules && typeof updateData.selector_rules === 'object'
+            ? { ...(updateData.selector_rules as Record<string, unknown>) }
+            : existingFeed.selector_rules && typeof existingFeed.selector_rules === 'object'
+              ? { ...(existingFeed.selector_rules as Record<string, unknown>) }
+              : {};
+        if (trimmedCookie) baseRules.authCookie = trimmedCookie;
+        else delete baseRules.authCookie;
+        updateData.selector_rules = baseRules;
       }
       updateData.updated_at = new Date();
 

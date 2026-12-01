@@ -621,6 +621,30 @@
       outline: none;
     }
 
+    .live-feed-select-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      color: #bdc3c7;
+      font-size: 0.74rem;
+    }
+
+    .live-feed-select {
+      max-width: min(280px, 42vw);
+      height: 28px;
+      background: #0d1117;
+      border: 1px solid #3d5a80;
+      color: #ecf0f1;
+      border-radius: 4px;
+      font-size: 0.74rem;
+      padding: 0 0.35rem;
+      outline: none;
+    }
+
+    .live-feed-select:focus {
+      border-color: #bb8fce;
+    }
+
     .live-viewport-wrap {
       flex: 1;
       overflow: auto;
@@ -1418,7 +1442,13 @@
               <button type="button" class="live-mode-btn" data-live-mode="hold" id="live-mode-hold">长按</button>
               <button type="button" class="live-mode-btn" data-live-mode="drag" id="live-mode-drag">拖动</button>
               <button type="button" class="live-action-btn" id="live-refresh-btn">刷新截图</button>
-              <button type="button" class="live-action-btn" id="live-save-cookie-btn" title="将当前会话 Cookie 保存到本站并写回 Feed">保存Cookie</button>
+              <label class="live-feed-select-wrap" title="保存 Cookie 时写回到哪个 Feed">
+                <span>写回 Feed</span>
+                <select id="live-cookie-feed-select" class="live-feed-select">
+                  <option value="">仅本地（不写回 Feed）</option>
+                </select>
+              </label>
+              <button type="button" class="live-action-btn" id="live-save-cookie-btn" title="将当前会话 Cookie 保存到本站，并写回所选 Feed">保存Cookie</button>
               <input id="live-keyboard-capture" class="live-keyboard-capture" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="点击页面输入框后在此打字，与页面实时同步" title="点击页面输入框后聚焦此处，直接键盘输入（含中文输入法）；内容与页面实时双向同步，Backspace 删除同步，方向键同步光标；Enter 提交">
               <input id="live-send-text" class="live-send-text" type="text" autocomplete="off" spellcheck="false" placeholder="发送文字（兜底）">
               <button type="button" class="live-action-btn" id="live-send-text-btn" title="将左侧文字框内容作为键盘输入发送">发送</button>
@@ -1761,6 +1791,7 @@
     const liveStatusEl = document.getElementById('live-status');
     const liveApplyBtn = document.getElementById('live-apply-btn');
     const liveSaveCookieBtn = document.getElementById('live-save-cookie-btn');
+    const liveCookieFeedSelect = document.getElementById('live-cookie-feed-select');
     const liveStopBtn = document.getElementById('live-stop-btn');
     const liveRefreshBtn = document.getElementById('live-refresh-btn');
     const liveModeClickBtn = document.getElementById('live-mode-click');
@@ -1790,6 +1821,9 @@
     let pageTitle = '';
     /** 当前目标站点域名对应的 Cookie（加载页面 / 生成 Feed 时使用） */
     let currentSiteCookie = '';
+    /** 保存 Cookie 时写回的目标 Feed（可由 URL ?feedId= 或下拉框指定） */
+    let selectedCookieFeedId = 0;
+    let cookieFeedOptions = [];
     /** 实时预览会话 */
     let liveSessionId = null;
     let liveWs = null;
@@ -1841,6 +1875,13 @@
       }
       const urlParams = new URLSearchParams(window.location.search);
       const targetUrl = urlParams.get('url');
+      const initialFeedId = Number(urlParams.get('feedId') || urlParams.get('feed_id') || 0);
+      if (Number.isFinite(initialFeedId) && initialFeedId > 0) {
+        selectedCookieFeedId = initialFeedId;
+      }
+      if (hasSession) {
+        loadCookieFeedOptions().catch(() => {});
+      }
       if (targetUrl) {
         targetUrlInput.value = decodeURIComponent(targetUrl);
         syncProxyCheckboxes(targetUrlInput.value.trim());
@@ -1883,16 +1924,123 @@
     function getStoredSiteCookie(hostname) {
       if (!hostname) return '';
       const map = readAllSiteCookies();
-      return typeof map[hostname] === 'string' ? map[hostname] : '';
+      const value = map[hostname];
+      if (typeof value === 'string') return value;
+      if (value && typeof value === 'object' && typeof value.cookie === 'string') return value.cookie;
+      return '';
     }
 
-    function setStoredSiteCookie(hostname, cookie) {
+    function setStoredSiteCookie(hostname, cookie, meta) {
       if (!hostname) return;
       const map = readAllSiteCookies();
       const trimmed = String(cookie || '').trim();
-      if (trimmed) map[hostname] = trimmed;
-      else delete map[hostname];
+      if (trimmed) {
+        map[hostname] = {
+          cookie: trimmed,
+          sourceUrl: String(meta?.sourceUrl || '').trim().slice(0, 500),
+          savedAt: meta?.savedAt || new Date().toISOString(),
+        };
+      } else {
+        delete map[hostname];
+      }
       writeAllSiteCookies(map);
+    }
+
+    function getSelectedCookieFeedId() {
+      if (liveCookieFeedSelect instanceof HTMLSelectElement) {
+        const fromSelect = Number(liveCookieFeedSelect.value || 0);
+        if (Number.isFinite(fromSelect) && fromSelect > 0) return fromSelect;
+      }
+      return Number.isFinite(selectedCookieFeedId) && selectedCookieFeedId > 0 ? selectedCookieFeedId : 0;
+    }
+
+    function setSelectedCookieFeedId(feedId, syncUrl) {
+      const nextId = Number(feedId);
+      selectedCookieFeedId = Number.isFinite(nextId) && nextId > 0 ? nextId : 0;
+      if (liveCookieFeedSelect instanceof HTMLSelectElement) {
+        liveCookieFeedSelect.value = selectedCookieFeedId > 0 ? String(selectedCookieFeedId) : '';
+      }
+      if (syncUrl) {
+        try {
+          const nextUrl = new URL(window.location.href);
+          if (selectedCookieFeedId > 0) nextUrl.searchParams.set('feedId', String(selectedCookieFeedId));
+          else nextUrl.searchParams.delete('feedId');
+          history.replaceState({}, '', nextUrl.toString());
+        } catch (_) { /* ignore */ }
+      }
+    }
+
+    function formatCookieFeedOptionLabel(feed) {
+      const title = String(feed?.title || `Feed #${feed?.id || ''}`).trim();
+      let host = '';
+      try {
+        host = feed?.url ? new URL(feed.url).hostname.toLowerCase() : '';
+      } catch {
+        host = '';
+      }
+      if (host) return `${title} · ${host}`;
+      return title;
+    }
+
+    function renderCookieFeedSelectOptions(preferredHost) {
+      if (!(liveCookieFeedSelect instanceof HTMLSelectElement)) return;
+      const previous = String(liveCookieFeedSelect.value || '');
+      const feeds = Array.isArray(cookieFeedOptions) ? [...cookieFeedOptions] : [];
+      if (preferredHost) {
+        feeds.sort((a, b) => {
+          const ha = (() => { try { return new URL(a.url || '').hostname.toLowerCase(); } catch { return ''; } })();
+          const hb = (() => { try { return new URL(b.url || '').hostname.toLowerCase(); } catch { return ''; } })();
+          const score = (h) => (h === preferredHost ? 0 : (h.endsWith('.' + preferredHost) || preferredHost.endsWith('.' + h) ? 1 : 2));
+          return score(ha) - score(hb);
+        });
+      }
+      liveCookieFeedSelect.innerHTML = '<option value="">仅本地（不写回 Feed）</option>';
+      feeds.forEach((feed) => {
+        const id = Number(feed?.id);
+        if (!Number.isFinite(id) || id <= 0) return;
+        const option = document.createElement('option');
+        option.value = String(id);
+        option.textContent = formatCookieFeedOptionLabel(feed);
+        liveCookieFeedSelect.appendChild(option);
+      });
+      const preferredId =
+        selectedCookieFeedId > 0
+          ? String(selectedCookieFeedId)
+          : previous;
+      if (preferredId && [...liveCookieFeedSelect.options].some((opt) => opt.value === preferredId)) {
+        liveCookieFeedSelect.value = preferredId;
+        selectedCookieFeedId = Number(preferredId) || 0;
+      } else if (preferredHost) {
+        const matched = feeds.find((feed) => {
+          try {
+            const host = new URL(feed.url || '').hostname.toLowerCase();
+            return host === preferredHost || host.endsWith('.' + preferredHost) || preferredHost.endsWith('.' + host);
+          } catch {
+            return false;
+          }
+        });
+        if (matched?.id) {
+          liveCookieFeedSelect.value = String(matched.id);
+          selectedCookieFeedId = Number(matched.id) || 0;
+        }
+      }
+    }
+
+    async function loadCookieFeedOptions() {
+      const token = getAuthToken();
+      if (!token) return;
+      try {
+        const res = await fetch(`${API_BASE_URL}/feed-subscriptions/available-feeds`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || '加载 Feed 列表失败');
+        cookieFeedOptions = Array.isArray(data.feeds) ? data.feeds : [];
+        const preferredHost = getHostnameFromUrl(targetUrlInput.value.trim() || currentPageUrl || '');
+        renderCookieFeedSelectOptions(preferredHost);
+      } catch (error) {
+        console.warn('loadCookieFeedOptions failed:', error);
+      }
     }
 
     function syncSiteCookieForUrl(url) {
@@ -1979,7 +2127,7 @@
         return;
       }
       const cookie = siteCookieInput ? siteCookieInput.value.trim() : '';
-      setStoredSiteCookie(hostname, cookie);
+      setStoredSiteCookie(hostname, cookie, { sourceUrl: url });
       currentSiteCookie = cookie;
       updateSiteCookieUi(hostname);
       setCookieModalMsg(cookie ? 'Cookie 已保存' : 'Cookie 已清除', 'ok');
@@ -2020,7 +2168,13 @@
         if (hostname) syncSiteCookieForUrl(url);
         syncProxyCheckboxes(url);
         syncFingerprintAndLanguageForUrl(url);
+        if (cookieFeedOptions.length) renderCookieFeedSelectOptions(hostname);
       });
+      if (liveCookieFeedSelect instanceof HTMLSelectElement) {
+        liveCookieFeedSelect.addEventListener('change', () => {
+          setSelectedCookieFeedId(liveCookieFeedSelect.value, true);
+        });
+      }
       if (targetUrlInput.value.trim()) {
         syncFingerprintAndLanguageForUrl(targetUrlInput.value.trim());
       }
@@ -2255,8 +2409,7 @@
       if (!liveSessionId || liveAutoSaveInFlight) return;
       liveAutoSaveInFlight = true;
       try {
-        const urlParams = new URLSearchParams(window.location.search);
-        const feedId = Number(urlParams.get('feedId') || urlParams.get('feed_id') || 0);
+        const feedId = getSelectedCookieFeedId();
         const token = getAuthToken();
         if (!token) return;
         const response = await fetch(`${API_BASE_URL}/page-renderer/live/${encodeURIComponent(liveSessionId)}/save-cookies`, {
@@ -2267,12 +2420,18 @@
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.error || '自动保存失败');
         if (data.cookieString && data.hostname) {
-          setStoredSiteCookie(data.hostname, data.cookieString);
+          setStoredSiteCookie(data.hostname, data.cookieString, {
+            sourceUrl: data.finalUrl || targetUrlInput.value.trim() || currentPageUrl,
+          });
           currentSiteCookie = data.cookieString;
           updateSiteCookieUi(data.hostname);
         }
         hideSiteCookieBanner();
-        setLiveStatus(data.savedToFeed ? '检测到登录成功，Cookie 已写回 Feed' : '检测到登录成功，Cookie 已保存到本地');
+        setLiveStatus(
+          data.savedToFeed
+            ? `检测到登录成功，Cookie 已写回 Feed #${feedId}`
+            : '检测到登录成功，Cookie 已保存到本地（未指定 Feed）'
+        );
       } catch (error) {
         liveAutoSaveDone = false;
         setLiveStatus('登录成功但自动保存失败，可点「保存Cookie」重试');
@@ -2504,14 +2663,13 @@
         const url = data.finalUrl || currentPageUrl || targetUrlInput.value.trim();
         const hostname = getHostnameFromUrl(url);
         if (data.cookieString) {
-          setStoredSiteCookie(hostname, data.cookieString);
+          setStoredSiteCookie(hostname, data.cookieString, { sourceUrl: url });
           currentSiteCookie = data.cookieString;
           updateSiteCookieUi(hostname);
         }
 
         try {
-          const urlParams = new URLSearchParams(window.location.search);
-          const feedId = Number(urlParams.get('feedId') || urlParams.get('feed_id') || 0);
+          const feedId = getSelectedCookieFeedId();
           if (feedId > 0 && data.cookieString) {
             await fetch(`${API_BASE_URL}/page-renderer/live/${encodeURIComponent(liveSessionId)}/save-cookies`, {
               method: 'POST',
@@ -2538,8 +2696,17 @@
       if (!liveSessionId) { alert('当前没有进行中的实时预览会话'); return; }
       const token = getAuthToken();
       if (!token) return;
-      const urlParams = new URLSearchParams(window.location.search);
-      const feedId = Number(urlParams.get('feedId') || urlParams.get('feed_id') || 0);
+      const feedId = getSelectedCookieFeedId();
+      if (!(feedId > 0)) {
+        const shouldLocalOnly = window.confirm(
+          '尚未选择要写回的 Feed。\n\n确定仅保存到本地？\n（可在上方「写回 Feed」下拉框中选择目标 Feed 后再保存）'
+        );
+        if (!shouldLocalOnly) {
+          setLiveStatus('请先选择要写回的 Feed');
+          if (liveCookieFeedSelect instanceof HTMLSelectElement) liveCookieFeedSelect.focus();
+          return;
+        }
+      }
       setLiveStatus('正在保存 Cookie…');
       try {
         const response = await fetch(`${API_BASE_URL}/page-renderer/live/${encodeURIComponent(liveSessionId)}/save-cookies`, {
@@ -2550,11 +2717,17 @@
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.error || '保存失败');
         if (data.cookieString && data.hostname) {
-          setStoredSiteCookie(data.hostname, data.cookieString);
+          setStoredSiteCookie(data.hostname, data.cookieString, {
+            sourceUrl: data.finalUrl || targetUrlInput.value.trim() || currentPageUrl,
+          });
           currentSiteCookie = data.cookieString;
           updateSiteCookieUi(data.hostname);
         }
-        setLiveStatus(data.savedToFeed ? 'Cookie 已写回 Feed，登录态已恢复' : 'Cookie 已保存到本地（未指定 Feed，仅本地生效）');
+        setLiveStatus(
+          data.savedToFeed
+            ? `Cookie 已写回 Feed #${feedId}，登录态已恢复`
+            : 'Cookie 已保存到本地（未指定 Feed，仅本地生效）'
+        );
         hideSiteCookieBanner();
       } catch (error) {
         setLiveStatus('保存失败：' + (error.message || error));

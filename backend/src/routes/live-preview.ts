@@ -203,16 +203,13 @@ const livePreviewRoutes: FastifyPluginAsync = async (fastify) => {
         if (!feed) {
           return res.status(404).send({ error: 'Feed 不存在或无权访问' });
         }
-        await prisma.feed.update({
-          where: { id: feedId },
-          data: {
-            auth_cookie: cookieString || null,
-            anti_bot_status: 'normal',
-            anti_bot_detected_at: null,
-            anti_bot_message: null,
-            updated_at: new Date(),
-          },
+        const { persistFeedAuthCookie } = await import('../services/captchaRelay');
+        const persist = await persistFeedAuthCookie(feedId, cookieString, {
+          finalUrl: exported.finalUrl,
         });
+        if (!persist.saved) {
+          return res.status(400).send({ error: persist.reason || '写回 Feed 失败' });
+        }
         savedToFeed = true;
       }
 
