@@ -3,6 +3,7 @@ import axios from 'axios';
 import { launchChromium, getDefaultLaunchArgs, applySupplementaryPatches } from './browser';
 import { FEED_FETCH_USER_AGENT, getFeedFetchHeaders } from './feedFetchHeaders';
 import { withAxiosProxy, withPlaywrightProxy } from './proxyConfig';
+import { isTransientTargetConnectionFailure } from './targetConnection';
 import { coercePubDateForDb } from '../utils/pubDate';
 
 interface SelectorRules {
@@ -41,6 +42,8 @@ function looksLikeBlockedFeedBody(body: string): boolean {
 }
 
 function shouldFallbackNativeFeedToBrowser(error: unknown): boolean {
+  // 预检放行后的实际下载若遇重置/超时，继续尝试 Playwright
+  if (isTransientTargetConnectionFailure(error)) return true;
   if (!axios.isAxiosError(error)) return false;
   if (isBlockedHttpStatus(error.response?.status)) return true;
   const body = typeof error.response?.data === 'string' ? error.response.data : '';

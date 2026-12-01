@@ -18,6 +18,32 @@ export type TargetConnectionResult =
   | { ok: true; statusCode: number }
   | { ok: false; message: string };
 
+/**
+ * 瞬时网络失败：预检可继续尝试实际抓取（axios / 浏览器回退），
+ * 不因短超时或对端重置直接判死整次任务。
+ */
+export function isTransientTargetConnectionFailure(messageOrError: unknown): boolean {
+  const err = messageOrError as { code?: string; message?: string };
+  const code = String(err?.code || '');
+  const msg = String(
+    typeof messageOrError === 'string'
+      ? messageOrError
+      : err?.message || messageOrError || '',
+  );
+  return (
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNABORTED' ||
+    code === 'EPIPE' ||
+    /ECONNRESET/i.test(msg) ||
+    /ETIMEDOUT/i.test(msg) ||
+    /ECONNABORTED/i.test(msg) ||
+    /socket hang up/i.test(msg) ||
+    /timeout/i.test(msg) ||
+    /连接超时/.test(msg)
+  );
+}
+
 function isHeaderOverflowError(error: unknown): boolean {
   const err = error as { code?: string; message?: string };
   const code = String(err?.code || '');

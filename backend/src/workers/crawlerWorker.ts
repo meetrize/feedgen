@@ -3,7 +3,10 @@ import { CrawlerService } from '../services/crawler';
 import { recordCrawlerTaskHistory } from '../services/crawlerTaskHistory';
 import { crawlLog, connectionErrorMessage, type CrawlLogLine, type ManualCrawlResult } from '../services/crawlRunResult';
 import { makeFeedLogger } from '../services/crawlRunProgress';
-import { testTargetConnection } from '../services/targetConnection';
+import {
+  isTransientTargetConnectionFailure,
+  testTargetConnection,
+} from '../services/targetConnection';
 import { createCaptchaTicket } from '../services/captchaRelay';
 
 import { addClassificationJob } from '../services/classification/classificationQueue';
@@ -664,7 +667,7 @@ async function failConnectionCrawl(
   };
 }
 
-/** 连接预检；失败时返回完整 ManualCrawlResult，成功时返回 null */
+/** 连接预检；硬失败时返回完整 ManualCrawlResult，成功或可继续尝试时返回 null */
 async function ensureTargetReachable(
   feed: { id: number; use_proxy?: boolean | null },
   mode: string,
@@ -692,6 +695,14 @@ async function ensureTargetReachable(
     } else {
       log('ok', `连接测试通过（HTTP ${conn.statusCode}，目标网站可访问）`);
     }
+    return null;
+  }
+  // ECONNRESET / 超时等瞬时失败：不直接判死，交给后续下载与浏览器回退再试
+  if (isTransientTargetConnectionFailure(conn.message)) {
+    log(
+      'warn',
+      `连接预检未通过（${conn.message}），不直接判失败，继续尝试实际抓取…`,
+    );
     return null;
   }
   return failConnectionCrawl(feed, mode, log, logs, startedAt, targetUrl, conn.message);
