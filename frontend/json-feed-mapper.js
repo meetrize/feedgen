@@ -47,6 +47,63 @@
   let lastSuggestedRules = null;
   let activeLeafPath = '';
 
+  function syncRequestUi() {
+    const method = String($('jfm-method')?.value || 'GET').toUpperCase();
+    const bodyRow = $('jfm-body-row');
+    if (bodyRow) bodyRow.style.display = method === 'POST' ? 'flex' : 'none';
+    const rsOn = !!$('jfm-resultset')?.checked;
+    const rsPath = $('jfm-resultset-path');
+    if (rsPath) rsPath.style.display = rsOn ? '' : 'none';
+  }
+
+  function readRequestFromForm(baseRequest) {
+    const method = String($('jfm-method')?.value || 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET';
+    const responseType = $('jfm-jsonp')?.checked ? 'jsonp' : 'json';
+    const contentType = String($('jfm-content-type')?.value || '').trim();
+    const bodyMode = String($('jfm-body-mode')?.value || 'raw').trim() || 'raw';
+    const bodyText = String($('jfm-body')?.value || '');
+    const request = {
+      ...(baseRequest && typeof baseRequest === 'object' ? baseRequest : {}),
+      method,
+      responseType,
+    };
+    if (contentType) request.contentType = contentType;
+    else delete request.contentType;
+
+    if (method === 'POST') {
+      request.bodyMode = bodyMode;
+      if (bodyMode === 'raw') {
+        request.bodyRaw = bodyText;
+        delete request.body;
+      } else {
+        let parsed = {};
+        const trimmed = bodyText.trim();
+        if (trimmed) {
+          try {
+            parsed = JSON.parse(trimmed);
+          } catch {
+            parsed = { _raw: bodyText };
+          }
+        }
+        request.body = parsed;
+        delete request.bodyRaw;
+      }
+    } else {
+      delete request.bodyMode;
+      delete request.body;
+      delete request.bodyRaw;
+    }
+    return request;
+  }
+
+  function readListTransformFromForm() {
+    if (!$('jfm-resultset')?.checked) return undefined;
+    const transform = { type: 'resultSetTable' };
+    const path = String($('jfm-resultset-path')?.value || '').trim();
+    if (path) transform.resultSetPath = path;
+    return transform;
+  }
+
   function readRulesFromForm() {
     const listPath = $('map-listPath').value.trim() || '$';
     const fields = { title: $('map-title').value.trim() || 'title' };
@@ -76,7 +133,8 @@
             pagination: { enabled: false, maxPages: 1 },
           };
 
-    return {
+    const listTransform = readListTransformFromForm();
+    const out = {
       ...base,
       kind: 'json',
       version: 1,
@@ -86,13 +144,12 @@
         ...(base.transforms || {}),
         dateFormat,
       },
-      request: {
-        ...(base.request || {}),
-        method: 'GET',
-        responseType: $('jfm-jsonp').checked ? 'jsonp' : 'json',
-      },
+      request: readRequestFromForm(base.request),
       pagination: { enabled: false, maxPages: 1 },
     };
+    if (listTransform) out.listTransform = listTransform;
+    else delete out.listTransform;
+    return out;
   }
 
   function applyRulesToForm(rules) {
@@ -110,9 +167,38 @@
     $('map-externalId').value = f.externalId || '';
     $('map-author').value = f.author || '';
     $('map-thumbnail').value = f.thumbnail || '';
-    if (rules.request?.responseType === 'jsonp') {
-      $('jfm-jsonp').checked = true;
+
+    const req = rules.request || {};
+    if ($('jfm-method')) $('jfm-method').value = req.method === 'POST' ? 'POST' : 'GET';
+    if ($('jfm-content-type')) $('jfm-content-type').value = req.contentType || '';
+    if ($('jfm-body-mode')) $('jfm-body-mode').value = req.bodyMode || 'raw';
+    if ($('jfm-body')) {
+      if (req.bodyRaw != null) {
+        $('jfm-body').value = String(req.bodyRaw);
+      } else if (req.body != null) {
+        try {
+          $('jfm-body').value = JSON.stringify(req.body, null, 2);
+        } catch {
+          $('jfm-body').value = String(req.body);
+        }
+      } else {
+        $('jfm-body').value = '';
+      }
     }
+    if (req.responseType === 'jsonp') {
+      $('jfm-jsonp').checked = true;
+    } else if ($('jfm-jsonp')) {
+      $('jfm-jsonp').checked = false;
+    }
+
+    const lt = rules.listTransform;
+    if ($('jfm-resultset')) {
+      $('jfm-resultset').checked = !!(lt && lt.type === 'resultSetTable');
+    }
+    if ($('jfm-resultset-path')) {
+      $('jfm-resultset-path').value = (lt && lt.resultSetPath) || '';
+    }
+    syncRequestUi();
   }
 
   function renderArticles(articles) {
@@ -251,8 +337,9 @@
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || '拉取失败');
 
-      if (data.suggested?.rules) applyRulesToForm(data.suggested.rules);
-      else if (data.rules) applyRulesToForm(data.rules);
+      // 优先用服务端合并后的 rules（含自动推断的 listTransform / resultSetPath）
+      if (data.rules) applyRulesToForm(data.rules);
+      else if (data.suggested?.rules) applyRulesToForm(data.suggested.rules);
 
       if (data.preset?.defaultTitle && !$('jfm-title').value.trim()) {
         $('jfm-title').value = data.preset.defaultTitle;
@@ -370,7 +457,10 @@
     $('jfm-fetch')?.addEventListener('click', fetchPreview);
     $('jfm-reparse')?.addEventListener('click', reparse);
     $('jfm-create')?.addEventListener('click', createFeed);
+    $('jfm-method')?.addEventListener('change', syncRequestUi);
+    $('jfm-resultset')?.addEventListener('change', syncRequestUi);
     wireClearButtons();
+    syncRequestUi();
     loadPresets();
 
     // 支持从新增订阅入口带入 ?url=

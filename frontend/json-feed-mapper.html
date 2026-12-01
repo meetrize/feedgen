@@ -23,7 +23,8 @@
     .jfm-row label { font-size: 12px; color: #4c6072; min-width: 72px; }
     .jfm-row input[type="text"],
     .jfm-row input[type="url"],
-    .jfm-row select {
+    .jfm-row select,
+    .jfm-row textarea {
       flex: 1;
       min-width: 140px;
       height: 34px;
@@ -32,6 +33,15 @@
       border-radius: 6px;
       box-sizing: border-box;
     }
+    .jfm-row textarea {
+      height: auto;
+      min-height: 72px;
+      padding: 8px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      resize: vertical;
+    }
+    .jfm-row .jfm-hint { font-size: 11px; color: #7a8794; min-width: 0; flex: 1 1 100%; margin-left: 80px; }
     .jfm-btn {
       border: 1px solid #0969da;
       background: #0969da;
@@ -125,6 +135,37 @@
         <label style="min-width:auto;display:flex;align-items:center;gap:6px;cursor:pointer;">
           <input type="checkbox" id="jfm-translate"> 需要翻译
         </label>
+      </div>
+      <div class="jfm-row">
+        <label for="jfm-method">Method</label>
+        <select id="jfm-method" style="flex:0 0 120px;min-width:120px;">
+          <option value="GET">GET</option>
+          <option value="POST">POST</option>
+        </select>
+        <label for="jfm-content-type" style="min-width:auto;margin-left:8px;">Content-Type</label>
+        <select id="jfm-content-type" style="flex:1;min-width:200px;">
+          <option value="">（默认）</option>
+          <option value="application/json">application/json</option>
+          <option value="application/x-www-form-urlencoded">application/x-www-form-urlencoded</option>
+          <option value="text/plain">text/plain</option>
+        </select>
+      </div>
+      <div class="jfm-row" id="jfm-body-row" style="display:none;align-items:flex-start;">
+        <label for="jfm-body-mode">请求 Body</label>
+        <select id="jfm-body-mode" style="flex:0 0 120px;min-width:120px;">
+          <option value="raw">raw 原文</option>
+          <option value="json">json 对象</option>
+          <option value="form">form 键值</option>
+        </select>
+        <textarea id="jfm-body" placeholder='POST 正文，如 {"Params":["1","12","50"]}'></textarea>
+        <span class="jfm-hint">raw：原样发送；json：按 JSON 对象序列化；form：编成 key=value</span>
+      </div>
+      <div class="jfm-row">
+        <label>列表变换</label>
+        <label style="min-width:auto;display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="jfm-resultset"> ResultSet 表 → 对象（ColName + Content）
+        </label>
+        <input id="jfm-resultset-path" type="text" placeholder="可选：$.ResultSets[1]" style="flex:1;min-width:160px;display:none;">
       </div>
       <div class="jfm-row">
         <button type="button" class="jfm-btn" id="jfm-fetch">拉取预览</button>

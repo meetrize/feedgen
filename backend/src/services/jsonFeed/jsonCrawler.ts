@@ -2,10 +2,12 @@ import axios from 'axios';
 
 import { withAxiosProxy } from '../proxyConfig';
 import { normalizeJsonDateFormat, parseJsonFeedDate } from './dateParse';
+import { applyListTransform } from './listTransform';
 import { asString, getByPath } from './jsonPath';
 import {
   normalizeJsonFeedRules,
   type JsonFeedArticle,
+  type JsonFeedRequestConfig,
   type JsonFeedRules,
   type JsonQueryParam,
 } from './types';
@@ -20,6 +22,7 @@ function stripJsonp(raw: string): string {
 }
 
 function parseResponseBody(raw: string, responseType: 'json' | 'jsonp'): unknown {
+  // Content-Type 可能谎称 form-urlencoded，正文仍按 JSON / JSONP 解析
   const body = responseType === 'jsonp' ? stripJsonp(raw) : stripJsonp(raw);
   try {
     return JSON.parse(body);
@@ -48,7 +51,6 @@ export function buildRequestUrl(
   state?: Record<string, string>,
 ): string {
   const u = new URL(baseUrl);
-  // 去掉一次性 JSONP callback，由 responseType 决定解析方式
   if (rules.request.responseType === 'json') {
     u.searchParams.delete('callback');
     u.searchParams.delete('jsonp');
@@ -57,13 +59,64 @@ export function buildRequestUrl(
   const query = rules.request.query || {};
   for (const [key, param] of Object.entries(query)) {
     const value = resolveQueryValue(param, state || rules.state, key);
-    // 即使空字符串也写入（如东方财富要求 sortEnd 参数存在）
     u.searchParams.set(key, value);
   }
   if (rules.request.responseType === 'jsonp' && !u.searchParams.has('callback')) {
     u.searchParams.set('callback', `jQuery${Date.now()}`);
   }
   return u.toString();
+}
+
+function encodeFormBody(body: unknown): string {
+  const params = new URLSearchParams();
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return params.toString();
+  }
+  for (const [k, v] of Object.entries(body as Record<string, unknown>)) {
+    if (v == null) {
+      params.set(k, '');
+      continue;
+    }
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+      params.set(k, String(v));
+      continue;
+    }
+    params.set(k, JSON.stringify(v));
+  }
+  return params.toString();
+}
+
+/** 按 contentType + bodyMode 组装 POST body 与 Content-Type */
+export function buildRequestBody(request: JsonFeedRequestConfig): {
+  data: string | undefined;
+  contentType: string | undefined;
+} {
+  const method = request.method || 'GET';
+  if (method !== 'POST') return { data: undefined, contentType: undefined };
+
+  const bodyMode = request.bodyMode || (request.bodyRaw != null ? 'raw' : request.body != null ? 'json' : undefined);
+  if (!bodyMode) return { data: undefined, contentType: request.contentType };
+
+  if (bodyMode === 'raw') {
+    const raw = request.bodyRaw != null ? String(request.bodyRaw) : JSON.stringify(request.body ?? {});
+    return {
+      data: raw,
+      contentType: request.contentType || 'application/x-www-form-urlencoded; charset=UTF-8',
+    };
+  }
+
+  if (bodyMode === 'form') {
+    return {
+      data: encodeFormBody(request.body ?? {}),
+      contentType: request.contentType || 'application/x-www-form-urlencoded; charset=UTF-8',
+    };
+  }
+
+  // json
+  return {
+    data: JSON.stringify(request.body ?? {}),
+    contentType: request.contentType || 'application/json; charset=UTF-8',
+  };
 }
 
 function applyUrlTemplate(template: string, item: Record<string, unknown>, externalId: string): string {
@@ -81,14 +134,34 @@ function relativePath(path: string): string {
   return p;
 }
 
+/**
+ * 应用 listTransform 后得到可用于映射的 payload 与 listPath。
+ * 预览 API 也应调用此函数，保证树与试解析一致。
+ */
+export function preparePayloadForMapping(
+  payload: unknown,
+  rules: JsonFeedRules,
+): { payload: unknown; listPath: string; usedResultSetPath?: string } {
+  if (!rules.listTransform) {
+    return { payload, listPath: rules.listPath };
+  }
+  const transformed = applyListTransform(payload, rules.listTransform);
+  return {
+    payload: transformed.payload,
+    listPath: transformed.listPathOverride || rules.listPath,
+    ...(transformed.usedResultSetPath ? { usedResultSetPath: transformed.usedResultSetPath } : {}),
+  };
+}
+
 export function mapItemsFromPayload(
   payload: unknown,
   rules: JsonFeedRules,
   options?: { feedUrl?: string },
 ): { articles: JsonFeedArticle[]; nextState: Record<string, string> } {
-  const listRaw = getByPath(payload, rules.listPath);
+  const prepared = preparePayloadForMapping(payload, rules);
+  const listRaw = getByPath(prepared.payload, prepared.listPath);
   if (!Array.isArray(listRaw)) {
-    throw new Error(`listPath「${rules.listPath}」未指向数组`);
+    throw new Error(`listPath「${prepared.listPath}」未指向数组`);
   }
 
   const articles: JsonFeedArticle[] = [];
@@ -164,12 +237,17 @@ export async function fetchJsonFeedPayload(
 
   const finalUrl = buildRequestUrl(feedUrl, rules, rules.state);
   const method = rules.request.method || 'GET';
+  const { data: bodyData, contentType } = buildRequestBody(rules.request);
+
   const headers: Record<string, string> = {
     'User-Agent':
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
     Accept: 'application/json, text/javascript, */*;q=0.1',
     ...(rules.request.headers || {}),
   };
+  if (contentType) {
+    headers['Content-Type'] = contentType;
+  }
 
   const axiosConfig = withAxiosProxy(
     {
@@ -180,7 +258,7 @@ export async function fetchJsonFeedPayload(
       responseType: 'text' as const,
       transformResponse: [(data) => data],
       validateStatus: () => true,
-      data: method === 'POST' ? rules.request.body : undefined,
+      data: method === 'POST' ? bodyData : undefined,
     },
     useProxy,
   );

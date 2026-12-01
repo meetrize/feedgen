@@ -14,12 +14,23 @@ export type JsonQueryParam = {
   path?: string;
 };
 
+export type JsonContentType =
+  | 'application/json'
+  | 'application/x-www-form-urlencoded'
+  | 'text/plain';
+
+/** json: JSON.stringify(body)；raw: 原样发 bodyRaw；form: 对象编成 key=value */
+export type JsonBodyMode = 'json' | 'raw' | 'form';
+
 export type JsonFeedRequestConfig = {
   method?: 'GET' | 'POST';
   headers?: Record<string, string>;
   responseType: 'json' | 'jsonp';
-  query?: Record<string, JsonQueryParam>;
+  contentType?: JsonContentType;
+  bodyMode?: JsonBodyMode;
   body?: unknown;
+  bodyRaw?: string;
+  query?: Record<string, JsonQueryParam>;
 };
 
 export type JsonFeedFieldPaths = {
@@ -35,12 +46,22 @@ export type JsonFeedFieldPaths = {
   externalId?: string;
 };
 
+/** 通达信等 ColName + Content 行表 → 对象数组 */
+export type JsonListTransform = {
+  type: 'resultSetTable';
+  /** 如 $.ResultSets[1]；省略则自动选 Count 最大且含 ColName+Content 的集合 */
+  resultSetPath?: string;
+  colNamePath?: string;
+  contentPath?: string;
+};
+
 export type JsonFeedRules = {
   kind: 'json';
   version: 1;
   request: JsonFeedRequestConfig;
   listPath: string;
   fields: JsonFeedFieldPaths;
+  listTransform?: JsonListTransform;
   transforms?: {
     /** auto | unix(秒) | unix_ms | iso */
     dateFormat?: JsonDateFormat;
@@ -62,6 +83,44 @@ export type JsonFeedArticle = {
   pub_date: Date | string | null;
   external_id: string | null;
 };
+
+function normalizeContentType(raw: unknown): JsonContentType | undefined {
+  const s = String(raw || '')
+    .trim()
+    .toLowerCase();
+  if (!s) return undefined;
+  if (s.includes('json')) return 'application/json';
+  if (s.includes('x-www-form-urlencoded') || s.includes('form-urlencoded')) {
+    return 'application/x-www-form-urlencoded';
+  }
+  if (s.includes('text/plain') || s === 'text') return 'text/plain';
+  return undefined;
+}
+
+function normalizeBodyMode(raw: unknown): JsonBodyMode | undefined {
+  const s = String(raw || '')
+    .trim()
+    .toLowerCase();
+  if (s === 'json' || s === 'raw' || s === 'form') return s;
+  return undefined;
+}
+
+function normalizeListTransform(raw: unknown): JsonListTransform | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  if (o.type !== 'resultSetTable') return undefined;
+  const out: JsonListTransform = { type: 'resultSetTable' };
+  if (typeof o.resultSetPath === 'string' && o.resultSetPath.trim()) {
+    out.resultSetPath = o.resultSetPath.trim();
+  }
+  if (typeof o.colNamePath === 'string' && o.colNamePath.trim()) {
+    out.colNamePath = o.colNamePath.trim();
+  }
+  if (typeof o.contentPath === 'string' && o.contentPath.trim()) {
+    out.contentPath = o.contentPath.trim();
+  }
+  return out;
+}
 
 export function isJsonFeedRules(value: unknown): value is JsonFeedRules {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -87,8 +146,15 @@ export function normalizeJsonFeedRules(raw: unknown): JsonFeedRules | null {
   if (requestIn.query && typeof requestIn.query === 'object') {
     request.query = requestIn.query;
   }
+  const contentType = normalizeContentType(requestIn.contentType);
+  if (contentType) request.contentType = contentType;
+  const bodyMode = normalizeBodyMode(requestIn.bodyMode);
+  if (bodyMode) request.bodyMode = bodyMode;
   if (requestIn.body !== undefined) {
     request.body = requestIn.body;
+  }
+  if (typeof requestIn.bodyRaw === 'string') {
+    request.bodyRaw = requestIn.bodyRaw;
   }
 
   const fields: JsonFeedFieldPaths = {
@@ -118,6 +184,8 @@ export function normalizeJsonFeedRules(raw: unknown): JsonFeedRules | null {
           }
         : { enabled: false, maxPages: 1 },
   };
+  const listTransform = normalizeListTransform((raw as JsonFeedRules).listTransform);
+  if (listTransform) out.listTransform = listTransform;
   if (raw.transforms && typeof raw.transforms === 'object') {
     const t = raw.transforms as { dateFormat?: unknown };
     out.transforms = {

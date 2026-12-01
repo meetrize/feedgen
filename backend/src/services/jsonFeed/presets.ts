@@ -84,9 +84,49 @@ export const WALLSTREETCN_LIVES_PRESET: JsonFeedPreset = {
   },
 };
 
+/** 通达信滚动资讯（POST + raw JSON body + ResultSets 表） */
+export const TONGDAXIN_ROLLING_NEWS_PRESET: JsonFeedPreset = {
+  id: 'tongdaxin-rolling-news',
+  name: '通达信滚动资讯',
+  description: 'TQLEX tdxi_zxxwsy：POST form-urlencoded 正文为 JSON；ResultSets 表转对象',
+  match: /fk\.tdx\.com\.cn\/TQLEX.*tdxi_zxxwsy/i,
+  sampleUrl: 'https://fk.tdx.com.cn/TQLEX?Entry=CWServ.tdxi_zxxwsy',
+  defaultTitle: '通达信滚动资讯',
+  rules: {
+    kind: 'json',
+    version: 1,
+    request: {
+      method: 'POST',
+      responseType: 'json',
+      contentType: 'application/x-www-form-urlencoded',
+      bodyMode: 'raw',
+      bodyRaw: '{"Params":["1","12","50"]}',
+      headers: {
+        Accept: '*/*',
+        Referer: 'https://www.tdx.com.cn/',
+        Origin: 'https://www.tdx.com.cn',
+      },
+    },
+    listTransform: {
+      type: 'resultSetTable',
+    },
+    listPath: '$.__normalizedItems',
+    fields: {
+      title: 'Title',
+      url: 'Url',
+      description: 'Summary',
+      date: 'Issue_date',
+      author: 'Info_Src',
+      externalId: 'rec_id',
+    },
+    pagination: { enabled: false, maxPages: 1 },
+  },
+};
+
 export const JSON_FEED_PRESETS: JsonFeedPreset[] = [
   EASTMONEY_FAST_NEWS_PRESET,
   WALLSTREETCN_LIVES_PRESET,
+  TONGDAXIN_ROLLING_NEWS_PRESET,
 ];
 
 export function findJsonFeedPresetByUrl(url: string): JsonFeedPreset | null {

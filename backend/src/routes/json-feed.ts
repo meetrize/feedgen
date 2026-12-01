@@ -3,10 +3,22 @@ import type { FastifyInstance } from 'fastify';
 import { prisma } from '../server';
 import { suggestFieldPaths, suggestListPath } from '../services/jsonFeed/heuristics';
 import { buildJsonTree } from '../services/jsonFeed/jsonPath';
-import { crawlJsonFeed, fetchJsonFeedPayload, mapItemsFromPayload } from '../services/jsonFeed/jsonCrawler';
+import {
+  crawlJsonFeed,
+  fetchJsonFeedPayload,
+  mapItemsFromPayload,
+  preparePayloadForMapping,
+} from '../services/jsonFeed/jsonCrawler';
+import { NORMALIZED_LIST_PATH } from '../services/jsonFeed/listTransform';
 import { findJsonFeedPresetByUrl, JSON_FEED_PRESETS } from '../services/jsonFeed/presets';
 import { normalizeJsonFeedRules, type JsonFeedRules } from '../services/jsonFeed/types';
 import { assertCanCreatePrivateFeed } from '../services/publicFeedService';
+
+function payloadLooksLikeResultSets(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+  const sets = (payload as Record<string, unknown>).ResultSets;
+  return Array.isArray(sets) && sets.length > 0;
+}
 
 async function requireUserId(req: any, res: any): Promise<number | null> {
   const authHeader = req.headers.authorization;
@@ -77,31 +89,69 @@ export async function jsonFeedRoutes(fastify: FastifyInstance) {
 
     try {
       const { payload, finalUrl } = await fetchJsonFeedPayload(url, rules, body.useProxy === true);
-      const suggestedListPath = suggestListPath(payload) || rules.listPath;
-      const suggestedFields = suggestFieldPaths(payload, suggestedListPath);
+
+      // 通达信等表格式：无显式 listTransform 时自动建议 resultSetTable
+      let workingRules: JsonFeedRules = { ...rules };
+      if (!workingRules.listTransform && payloadLooksLikeResultSets(payload)) {
+        workingRules = {
+          ...workingRules,
+          listTransform: { type: 'resultSetTable' },
+          listPath: NORMALIZED_LIST_PATH,
+        };
+      }
+
+      let preparedPayload = payload;
+      let usedResultSetPath: string | undefined;
+      try {
+        const prepared = preparePayloadForMapping(payload, workingRules);
+        preparedPayload = prepared.payload;
+        usedResultSetPath = prepared.usedResultSetPath;
+        if (prepared.listPath) workingRules = { ...workingRules, listPath: prepared.listPath };
+      } catch {
+        // 变换失败时仍展示原始树
+        preparedPayload = payload;
+      }
+
+      const suggestedListPath =
+        workingRules.listTransform?.type === 'resultSetTable'
+          ? NORMALIZED_LIST_PATH
+          : suggestListPath(preparedPayload) || workingRules.listPath;
+      const suggestedFields = suggestFieldPaths(preparedPayload, suggestedListPath);
       const mergedFields: JsonFeedRules['fields'] = {
-        title: rules.fields.title || suggestedFields.title || 'title',
+        title: workingRules.fields.title || suggestedFields.title || 'title',
       };
-      const pickUrl = rules.fields.url || suggestedFields.url;
+      const pickUrl = workingRules.fields.url || suggestedFields.url;
       if (pickUrl) mergedFields.url = pickUrl;
-      if (rules.fields.urlTemplate) mergedFields.urlTemplate = rules.fields.urlTemplate;
-      const pickDesc = rules.fields.description || suggestedFields.description;
+      if (workingRules.fields.urlTemplate) mergedFields.urlTemplate = workingRules.fields.urlTemplate;
+      const pickDesc = workingRules.fields.description || suggestedFields.description;
       if (pickDesc) mergedFields.description = pickDesc;
-      const pickDate = rules.fields.date || suggestedFields.date;
+      const pickDate = workingRules.fields.date || suggestedFields.date;
       if (pickDate) mergedFields.date = pickDate;
-      const pickAuthor = rules.fields.author || suggestedFields.author;
+      const pickAuthor = workingRules.fields.author || suggestedFields.author;
       if (pickAuthor) mergedFields.author = pickAuthor;
-      const pickThumb = rules.fields.thumbnail || suggestedFields.thumbnail;
+      const pickThumb = workingRules.fields.thumbnail || suggestedFields.thumbnail;
       if (pickThumb) mergedFields.thumbnail = pickThumb;
-      const pickExt = rules.fields.externalId || suggestedFields.externalId;
+      const pickExt = workingRules.fields.externalId || suggestedFields.externalId;
       if (pickExt) mergedFields.externalId = pickExt;
+
       const mergedRules: JsonFeedRules = {
-        ...rules,
-        listPath: rules.listPath && rules.listPath !== '$' ? rules.listPath : suggestedListPath,
+        ...workingRules,
+        listPath:
+          workingRules.listPath && workingRules.listPath !== '$'
+            ? workingRules.listPath
+            : suggestedListPath,
         fields: mergedFields,
       };
+      if (workingRules.listTransform) {
+        mergedRules.listTransform = {
+          ...workingRules.listTransform,
+          ...(usedResultSetPath && !workingRules.listTransform.resultSetPath
+            ? { resultSetPath: usedResultSetPath }
+            : {}),
+        };
+      }
       const suggestedDateFormat = (suggestedFields as { dateFormat?: string }).dateFormat;
-      if (suggestedDateFormat && !rules.transforms?.dateFormat) {
+      if (suggestedDateFormat && !workingRules.transforms?.dateFormat) {
         mergedRules.transforms = {
           ...(mergedRules.transforms || {}),
           dateFormat: suggestedDateFormat as any,
@@ -124,10 +174,11 @@ export async function jsonFeedRoutes(fastify: FastifyInstance) {
         suggested: {
           listPath: suggestedListPath,
           fields: suggestedFields,
+          listTransform: mergedRules.listTransform || null,
           rules: preset ? preset.rules : mergedRules,
         },
         rules: mergedRules,
-        tree: buildJsonTree(payload),
+        tree: buildJsonTree(preparedPayload),
         articles,
         parseError,
         sampleCount: articles.length,

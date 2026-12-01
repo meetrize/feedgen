@@ -7,9 +7,9 @@ const DESC_KEYS =
   /^(summary|desc|description|content_text|contentText|content|digest|abstract|brief|intro)$/i;
 const URL_KEYS = /^(url|uri|link|href|pcUrl|mobileUrl|shareUrl|detailUrl|newsUrl)$/i;
 const DATE_KEYS =
-  /^(display_time|displayTime|showTime|pubDate|publishTime|published_at|published|timestamp|time|date|ctime|createTime|updateTime|created_at)$/i;
-const ID_KEYS = /^(code|id|newsId|articleId|uuid|guid|uniqueId)$/i;
-const AUTHOR_KEYS = /^(author|source|media|mediaName)$/i;
+  /^(display_time|displayTime|showTime|Issue_date|issue_date|pubDate|publishTime|published_at|published|timestamp|time|date|ctime|createTime|updateTime|created_at)$/i;
+const ID_KEYS = /^(code|id|rec_id|newsId|articleId|uuid|guid|uniqueId)$/i;
+const AUTHOR_KEYS = /^(author|source|Info_Src|media|mediaName)$/i;
 const THUMB_KEYS = /^(image|img|thumbnail|thumb|pic|cover|coverUrl)$/i;
 
 function scoreArrayAsList(arr: unknown[]): number {
