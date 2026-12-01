@@ -14,15 +14,23 @@ export function detectAntiBotSignalsInPage(): string[] {
   const strongSignals: Array<[string, string]> = [
     ['geetest', 'geetest'],
     ['访问受限', '访问受限'],
+    ['访问暂时受限', '访问暂时受限'],
+    ['网络机器人', '网络机器人'],
     ['请完成验证', '请完成验证'],
     ['sec_sdk', 'sec_sdk'],
     ['webcast.amemv.com', 'webcast.amemv.com'],
     ['robot', 'are you a robot'],
     ['unusual activity', 'unusual activity'],
     ['人机验证页', 'please verify you are a human'],
+    // DataDome（路透社等）：挑战页常几乎无正文，需靠 HTML / 脚本域名判定
+    ['datadome', 'captcha-delivery.com'],
+    ['datadome', 'geo.captcha-delivery.com'],
+    ['datadome', 'x-datadome'],
+    ['datadome', 'datadome'],
+    ['datadome', 'please enable js and disable any ad blocker'],
   ];
   for (const [label, token] of strongSignals) {
-    if (bodyText.includes(token) || titleText.includes(token) || cleanHtml.includes(token)) {
+    if (bodyText.includes(token) || titleText.includes(token) || cleanHtml.includes(token) || rawHtml.includes(token)) {
       return [label];
     }
   }

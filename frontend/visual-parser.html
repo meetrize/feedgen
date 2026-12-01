@@ -2059,6 +2059,11 @@
         if (loadUseProxyCheckbox) loadUseProxyCheckbox.checked = true;
         if (liveUseProxyCheckbox) liveUseProxyCheckbox.checked = true;
       }
+      if (isReutersUrl(url)) {
+        if (fingerprintSelect) fingerprintSelect.value = 'chromium108';
+        if (loadUseProxyCheckbox) loadUseProxyCheckbox.checked = true;
+        if (liveUseProxyCheckbox) liveUseProxyCheckbox.checked = true;
+      }
     }
 
     function isDouyinUrl(url) {
@@ -2088,9 +2093,24 @@
       }
     }
 
+    function isReutersUrl(url) {
+      try {
+        const h = new URL(url).hostname.toLowerCase();
+        return h === 'reuters.com' || h.endsWith('.reuters.com');
+      } catch {
+        return false;
+      }
+    }
+
     function syncProxyCheckboxes(url) {
       if (!url) return;
-      if (isDouyinUrl(url) || isYouTubeUrl(url) || isBloombergUrl(url) || isYahooFinanceUrl(url)) {
+      if (
+        isDouyinUrl(url) ||
+        isYouTubeUrl(url) ||
+        isBloombergUrl(url) ||
+        isYahooFinanceUrl(url) ||
+        isReutersUrl(url)
+      ) {
         if (loadUseProxyCheckbox) loadUseProxyCheckbox.checked = true;
         if (liveUseProxyCheckbox) liveUseProxyCheckbox.checked = true;
       }
@@ -3178,11 +3198,27 @@
           }
           setStatus('需要登录 Cookie', '#e67e22');
         } else if (Array.isArray(data.antiBotSignals) && data.antiBotSignals.length > 0) {
-          showSiteCookieBanner(
-            `检测到反爬/验证页（${data.antiBotSignals.join('、')}）。可点击「实时交互」在服务端浏览器中完成验证，或导入该站点 Cookie 后重试。`,
-            false
-          );
-          setStatus('反爬验证页', '#e67e22');
+          const isDataDome = data.antiBotSignals.includes('datadome');
+          const ddHint = isDataDome
+            ? (data.loginHint ||
+                '路透社 DataDome 拦截：普通加载无法自动过验证。请保持勾选「代理」，点「实时交互」完成验证后导出 Cookie；香港/机房出口易被标为机器人，可换住宅/美国干净节点。')
+            : `检测到反爬/验证页（${data.antiBotSignals.join('、')}）。可点击「实时交互」在服务端浏览器中完成验证，或导入该站点 Cookie 后重试。`;
+          showSiteCookieBanner(ddHint, false);
+          setStatus(isDataDome ? 'DataDome 验证' : '反爬验证页', '#e67e22');
+          const banner = document.getElementById('site-cookie-banner');
+          if (banner && !document.getElementById('site-cookie-banner-live')) {
+            const sep = document.createTextNode(' ');
+            const liveLink = document.createElement('a');
+            liveLink.href = '#';
+            liveLink.id = 'site-cookie-banner-live';
+            liveLink.textContent = '打开实时交互';
+            liveLink.addEventListener('click', (e) => {
+              e.preventDefault();
+              void startLivePreview();
+            });
+            banner.appendChild(sep);
+            banner.appendChild(liveLink);
+          }
         } else if (isYouTubeUrl(targetUrl)) {
           const langHint = getSelectedPageLanguage()
             ? `已选语言：${pageLanguageSelect?.selectedOptions?.[0]?.textContent || getSelectedPageLanguage()}。`

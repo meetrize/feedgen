@@ -786,6 +786,15 @@ const pageRendererRoutes: FastifyPluginAsync = async (fastify) => {
             if (!antiBotSignals.includes('http_429')) antiBotSignals.push('http_429');
             if (!antiBotSignals.includes('rate_limit')) antiBotSignals.push('rate_limit');
           }
+          const htmlHead = html.slice(0, 8000).toLowerCase();
+          const looksLikeDataDome =
+            navStatus === 401 ||
+            /captcha-delivery\.com|geo\.captcha-delivery|x-datadome|\bdatadome\b|please enable js and disable any ad blocker|访问暂时受限|网络机器人/.test(
+              htmlHead
+            );
+          if (looksLikeDataDome && !antiBotSignals.includes('datadome')) {
+            antiBotSignals.push('datadome');
+          }
 
          const loginSignals = await collectLoginSignals(page);
          const loginEval = evaluateLoginRequired({
@@ -794,7 +803,11 @@ const pageRendererRoutes: FastifyPluginAsync = async (fastify) => {
            hasAuthCookie: !!authCookie,
          });
          const requiresLogin = loginEval.requiresLogin;
-         const loginHint = loginEval.loginHint;
+         let loginHint = loginEval.loginHint;
+         if (antiBotSignals.includes('datadome')) {
+           loginHint =
+             '路透社等站点启用了 DataDome 人机验证：普通加载无法自动通过。请勾选代理后点「实时交互」完成验证，再导出/保存 Cookie；或换用信誉更好的住宅代理出口。';
+         }
 
         // 可视化解析前端不消费 elements；全量遍历 Yahoo 等巨型 DOM 极慢，默认跳过
         let elements: ElementInfo[] = [];
