@@ -193,7 +193,13 @@ export async function enqueueTranslateFeedAll(
     let totalHint = 0;
     try {
       const prisma = await getPrisma();
-      totalHint = await prisma.article.count({ where: { feed_id: feedId } });
+      // 排队进度按「待译」条数估算，避免把已译文章算进等待
+      totalHint = await prisma.article.count({
+        where: {
+          feed_id: feedId,
+          OR: [{ title_zh: null }, { title_zh: '' }],
+        },
+      });
     } catch {
       // ignore
     }

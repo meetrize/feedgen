@@ -4764,50 +4764,20 @@ function startTranslationQueuePolling(feedId) {
   const tick = async () => {
     const progress = await fetchTranslationQueueProgress(translationQueuePollFeedId);
     if (!progress) return;
+    // 翻译排队状态只显示在顶部条，不再占用页面底部 status-dock
     renderTranslationQueueStatus(progress);
 
     const status = String(progress.status || '');
     if (status !== translationQueueLastStatus) {
       translationQueueLastStatus = status;
-      if (status === 'running' || status === 'queued') {
-        showMsg(formatTranslationQueueText(progress), false, {
-          busy: true,
-          persist: true,
-          progress: {
-            done: Number(progress.processed) || 0,
-            total: Number(progress.total) || 0,
-            percent: Number(progress.percent) || 0,
-          },
-        });
-      } else if (status === 'done') {
-        showMsg(formatTranslationQueueText(progress), false, {
-          complete: true,
-          autoHideMs: 5000,
-          progress: {
-            done: Number(progress.total) || Number(progress.processed) || 0,
-            total: Number(progress.total) || 0,
-            percent: 100,
-          },
-        });
+      if (status === 'done') {
         if (
           translationQueuePollFeedId &&
           String(activeFeedId || '') === String(translationQueuePollFeedId)
         ) {
           void loadArticles({ silent: true });
         }
-      } else if (status === 'failed') {
-        showMsg(formatTranslationQueueText(progress), true, { autoHideMs: 9000 });
       }
-    } else if (status === 'running' || status === 'queued') {
-      showMsg(formatTranslationQueueText(progress), false, {
-        busy: true,
-        persist: true,
-        progress: {
-          done: Number(progress.processed) || 0,
-          total: Number(progress.total) || 0,
-          percent: Number(progress.percent) || 0,
-        },
-      });
     }
 
     if (status === 'done' || status === 'failed') {
@@ -4826,7 +4796,15 @@ async function triggerFeedTranslation(feedData) {
   if (!Number.isFinite(feedId)) return;
 
   const label = String(feedData.title || '').trim() || `Feed #${feedId}`;
-  showMsg(`正在将「${label}」加入翻译队列…`, false, { busy: true, indeterminate: true, persist: true });
+  // 入队过程只更新顶部排队状态，不弹底部进度条
+  renderTranslationQueueStatus({
+    status: 'queued',
+    feed_title: label,
+    message: `正在将「${label}」加入翻译队列…`,
+    processed: 0,
+    total: 0,
+    percent: 0,
+  });
   try {
     const res = await fetch(`${API_BASE_URL}/feeds/${feedId}/translate`, {
       method: 'POST',
@@ -4834,19 +4812,32 @@ async function triggerFeedTranslation(feedData) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || data.message || '翻译入队失败');
-    if (data.progress) renderTranslationQueueStatus(data.progress);
-    const summary =
-      data.message ||
-      (data.queued === true
-        ? '已加入翻译队列，后台按最多 20 条/批异步翻译'
-        : '翻译任务已提交');
-    showMsg(summary, false, {
-      busy: true,
-      persist: true,
-    });
+    if (data.progress) {
+      renderTranslationQueueStatus(data.progress);
+    } else {
+      renderTranslationQueueStatus({
+        status: 'queued',
+        feed_title: label,
+        message:
+          data.message ||
+          (data.queued === true
+            ? '已加入翻译队列，待译有多少译多少'
+            : '翻译任务已提交'),
+        processed: 0,
+        total: 0,
+        percent: 0,
+      });
+    }
     startTranslationQueuePolling(feedId);
   } catch (error) {
-    showMsg(error.message || '翻译入队失败', true, { autoHideMs: 9000 });
+    renderTranslationQueueStatus({
+      status: 'failed',
+      feed_title: label,
+      error: error.message || '翻译入队失败',
+      processed: 0,
+      total: 0,
+      percent: 0,
+    });
   }
 }
 

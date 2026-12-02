@@ -78,7 +78,7 @@ async function resolveFeedTranslationContext(feedId: number): Promise<{
 
 /**
  * 批量翻译文章标题/摘要并回写。
- * 文案按去重后批量提交（默认每批最多 20 条，不足则一次提交实际条数）。
+ * 文案按去重后批量提交：每批最多 20 条（上限）；不足 20 也立刻提交实际条数。
  */
 async function translateArticlesBatch(
   userId: number,
@@ -365,10 +365,18 @@ export async function translateArticlesByIdsForFeed(
   if (!ctx) return { total: uniqueIds.length, translated: 0, failed: 0 };
 
   const prisma = await getPrisma();
+  // 跳过已有中文标题的，避免重复；有多少待译就立刻翻多少
   const rows = await prisma.article.findMany({
-    where: { feed_id: feedId, id: { in: uniqueIds } },
+    where: {
+      feed_id: feedId,
+      id: { in: uniqueIds },
+      OR: [{ title_zh: null }, { title_zh: '' }],
+    },
     select: { id: true, title: true, description: true },
   });
+  if (!rows.length) {
+    return { total: 0, translated: 0, failed: 0 };
+  }
   return translateArticlesBatch(
     ctx.userId,
     rows.map((row: { id: number; title: string; description: string | null }) => ({
@@ -384,7 +392,9 @@ export async function translateArticlesByIdsForFeed(
   );
 }
 
-/** Feed 全量翻译（队列 feed_all / 兼容旧同步调用） */
+/** Feed 待译文章翻译（队列 feed_all / 兼容旧同步调用）
+ * 只处理尚未有中文标题的文章；1～2 篇也立刻提交，不会攒到 20 才开始。
+ */
 export async function translateAllArticlesForFeed(feedId: number): Promise<TranslateFeedResult> {
   const prisma = await getPrisma();
   const feed = await prisma.feed.findUnique({
@@ -406,18 +416,23 @@ export async function translateAllArticlesForFeed(feedId: number): Promise<Trans
     throw new Error('请先在设置页配置并启用翻译服务');
   }
 
+  // 仅未译文章：空闲时哪怕 1～2 篇也立即开译，批量上限只是「最多 20 条/次」而非门槛
   const articles = await prisma.article.findMany({
-    where: { feed_id: feedId },
+    where: {
+      feed_id: feedId,
+      OR: [{ title_zh: null }, { title_zh: '' }],
+    },
     select: { id: true, title: true, description: true },
     orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
   });
 
   if (!articles.length) {
+    console.log(`[Translation] Feed ${feedId} 无待译文章，跳过`);
     return { total: 0, translated: 0, failed: 0 };
   }
 
   console.log(
-    `[Translation] Feed ${feedId} 全量批量翻译，共 ${articles.length} 篇（用户 ${userId}）`,
+    `[Translation] Feed ${feedId} 待译批量翻译，共 ${articles.length} 篇（用户 ${userId}）`,
   );
   return translateArticlesBatch(
     userId,

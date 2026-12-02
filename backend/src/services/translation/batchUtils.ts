@@ -1,4 +1,4 @@
-/** 默认每批最多 20 条文案；不足则按实际条数一次提交 */
+/** 默认每批最多 20 条文案（上限，非门槛）；不足 20 也立刻按实际条数提交 */
 export const DEFAULT_TRANSLATE_BATCH_SIZE = 20;
 
 export function getTranslateBatchSize(): number {

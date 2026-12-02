@@ -460,7 +460,7 @@ const feedRoutes: FastifyPluginAsync = async (fastify) => {
       return {
         queued: true,
         jobId: String(job.id),
-        message: '已加入翻译队列，后台按最多 20 条/批异步翻译',
+        message: '已加入翻译队列，待译文章有多少译多少（忙时最多 20 条/批）',
         progress,
       };
     } catch (error) {
