@@ -1188,12 +1188,22 @@ function buildFeedFaviconMarkup(feedData, opts) {
   const fallbackUrl = faviconUrlFromSite(feedData?.url || '');
   const finalUrl = directUrl || fallbackUrl;
   const feedName = String(feedData?.title || feedData?.tooltip || (opts && opts.tooltip) || '').trim();
-  const dataAttr = feedName ? ` data-feed-name="${escapeHtml(feedName)}"` : '';
+  const feedId = Number(
+    feedData?.id ?? feedData?.feed_id ?? feedData?.feedId ?? (opts && (opts.feedId ?? opts.feed_id)),
+  );
+  const dataNameAttr = feedName ? ` data-feed-name="${escapeHtml(feedName)}"` : '';
+  const dataIdAttr = Number.isFinite(feedId) && feedId > 0 ? ` data-feed-id="${feedId}"` : '';
+  const openFeed = !!(opts && opts.openFeed) && Number.isFinite(feedId) && feedId > 0;
+  const openFeedClass = openFeed ? ' article-reader-favicon-cell--open-feed' : '';
+  const openFeedAttrs = openFeed
+    ? ' role="button" tabindex="0" aria-label="查看该 Feed 全部文章"'
+    : '';
+  const dataAttr = `${dataNameAttr}${dataIdAttr}${openFeedAttrs}`;
   if (finalUrl) {
-    return `<span class="article-reader-favicon-cell"${dataAttr}><img src="${escapeHtml(finalUrl)}" alt="favicon" loading="lazy" referrerpolicy="no-referrer"></span>`;
+    return `<span class="article-reader-favicon-cell${openFeedClass}"${dataAttr}><img src="${escapeHtml(finalUrl)}" alt="favicon" loading="lazy" referrerpolicy="no-referrer"></span>`;
   }
   const text = (customText || String(feedData?.title || 'F').trim().slice(0, 1) || 'F').toUpperCase();
-  return `<span class="article-reader-favicon-cell" style="background:${escapeHtml(customBg)};color:#fff;"${dataAttr}>${escapeHtml(text)}</span>`;
+  return `<span class="article-reader-favicon-cell${openFeedClass}" style="background:${escapeHtml(customBg)};color:#fff;"${dataAttr}>${escapeHtml(text)}</span>`;
 }
 
 function resolveFeedById(feedId) {
@@ -1205,6 +1215,28 @@ function resolveFeedById(feedId) {
     if (hit) return hit;
   }
   return null;
+}
+
+function selectFeedById(feedId, feedTitle = '') {
+  const id = Number(feedId);
+  if (!Number.isFinite(id) || id <= 0) return false;
+  resetArticleListPage();
+  activeScope = 'all';
+  activeTagId = null;
+  activeCategoryId = null;
+  activeUnreadOnly = false;
+  activeFeedId = id;
+  activeGroupId = null;
+  const resolvedTitle =
+    String(feedTitle || '').trim() || String(resolveFeedById(id)?.title || '').trim();
+  activeFeedTitle = resolvedTitle;
+  updateCurrentFeedTitle(activeFeedTitle || `Feed #${activeFeedId}`);
+  syncQuickScopeButtons();
+  syncTagFilterChrome();
+  saveSidebarSelection();
+  renderMenu();
+  loadArticles();
+  return true;
 }
 
 function markArticleReadLocalByIndex(index) {
@@ -6703,20 +6735,7 @@ function renderMenu() {
     el.addEventListener('click', () => {
       const id = parseInt(el.getAttribute('data-feed-id'), 10);
       if (!Number.isFinite(id)) return;
-      resetArticleListPage();
-      activeScope = 'all';
-      activeTagId = null;
-      activeCategoryId = null;
-      activeUnreadOnly = false;
-      activeFeedId = id;
-      activeGroupId = null;
-      activeFeedTitle = el.getAttribute('data-feed-title') || '';
-      updateCurrentFeedTitle(activeFeedTitle || `Feed #${activeFeedId}`);
-      syncQuickScopeButtons();
-      syncTagFilterChrome();
-      saveSidebarSelection();
-      renderMenu();
-      loadArticles();
+      selectFeedById(id, el.getAttribute('data-feed-title') || '');
     });
 
     el.addEventListener('contextmenu', (event) => {
@@ -8182,14 +8201,19 @@ function renderArticles(articles, options = {}) {
         : '';
       const likedClass = a.is_liked ? ' active' : '';
       const likedText = a.is_liked ? '★' : '☆';
-      const feedData = resolveFeedById(a.feed_id ?? a.feedId ?? a.subscription_feed_id);
-      const faviconHtml = buildFeedFaviconMarkup({
-        title: a.feed_title || 'F',
-        url: feedData?.url || '',
-        favicon_url: feedData?.favicon_url || null,
-        favicon_custom_text: feedData?.favicon_custom_text || null,
-        favicon_custom_bg: feedData?.favicon_custom_bg || null,
-      });
+      const feedId = a.feed_id ?? a.feedId ?? a.subscription_feed_id;
+      const feedData = resolveFeedById(feedId);
+      const faviconHtml = buildFeedFaviconMarkup(
+        {
+          id: feedId,
+          title: a.feed_title || feedData?.title || 'F',
+          url: feedData?.url || '',
+          favicon_url: feedData?.favicon_url || null,
+          favicon_custom_text: feedData?.favicon_custom_text || null,
+          favicon_custom_bg: feedData?.favicon_custom_bg || null,
+        },
+        { openFeed: true },
+      );
       const listTagsHtml = buildArticleListTagsHtml(a.tags, a.ai_category, a.finance_instruments);
       const importanceAttrs = buildImportanceRowAttrs(a);
       const rowTitle = importanceAttrs.titleHint
@@ -8800,6 +8824,23 @@ async function selectArticleByIndex(index) {
 function bindArticleItemEvents() {
   const list = document.getElementById('article-reader-list');
   if (!list) return;
+  list.querySelectorAll('.article-reader-favicon-cell--open-feed[data-feed-id]').forEach((favicon) => {
+    const openFeed = (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+      const feedId = parseInt(favicon.getAttribute('data-feed-id'), 10);
+      const feedTitle =
+        favicon.getAttribute('data-feed-name') ||
+        resolveFeedById(feedId)?.title ||
+        '';
+      selectFeedById(feedId, feedTitle);
+    };
+    favicon.addEventListener('click', openFeed);
+    favicon.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      openFeed(event);
+    });
+  });
   list.querySelectorAll('[data-read-fulltext]').forEach((btn) => {
     btn.addEventListener('click', async (event) => {
       event.stopPropagation();
@@ -8891,7 +8932,7 @@ function bindArticleItemEvents() {
       if (
         event.target instanceof HTMLElement &&
         event.target.closest(
-          'button, a, [data-tag-filter-id], [data-category-filter-id], [data-finance-kline-url], [data-article-like-toggle], [data-article-action-menu], [data-read-fulltext]',
+          'button, a, [data-tag-filter-id], [data-category-filter-id], [data-finance-kline-url], [data-article-like-toggle], [data-article-action-menu], [data-read-fulltext], .article-reader-favicon-cell--open-feed',
         )
       ) {
         return;
