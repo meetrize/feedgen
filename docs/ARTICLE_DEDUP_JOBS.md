@@ -1,5 +1,7 @@
 # 文章查重 / 去重与定时任务台
 
+> 翻译扫尾任务见 [ARTICLE_TRANSLATION_JOBS.md](./ARTICLE_TRANSLATION_JOBS.md)（`translation.backfill`）。
+
 ## 目标
 
 - **查重**：按自然日聚合近重复标题，展示「最早一条 + 转载数」，可展开同簇成员（时间正序）。

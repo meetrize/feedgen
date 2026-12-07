@@ -6,15 +6,26 @@ import {
   translateArticlesByIdsForFeed,
 } from './articleTranslation';
 import {
+  hasActiveTranslationBackfillRun,
+  runTranslationBackfill,
+} from './translationBackfill';
+import {
+  parseTranslationBackfillConfig,
+  TRANSLATION_BACKFILL_JOB_KEY,
+  TRANSLATION_QUEUE_NAME,
+} from './translationBackfillConfig';
+import {
   markTranslationFailed,
   markTranslationQueued,
 } from './translationProgress';
 
 export type TranslationJobData =
   | { type: 'new_articles'; feedId: number; articleIds: number[] }
-  | { type: 'feed_all'; feedId: number };
+  | { type: 'feed_all'; feedId: number }
+  | { type: 'backfill'; runId: number };
 
-const QUEUE_NAME = 'translation-queue';
+export { TRANSLATION_QUEUE_NAME };
+
 const bullRedisOptions = { maxRetriesPerRequest: null };
 
 let translationQueue: Queue.Queue<TranslationJobData>;
@@ -27,7 +38,7 @@ function isTranslationQueueEnabled(): boolean {
 
 try {
   translationQueue = new Queue<TranslationJobData>(
-    QUEUE_NAME,
+    TRANSLATION_QUEUE_NAME,
     process.env.REDIS_URL || 'redis://127.0.0.1:6379',
     {
       redis: bullRedisOptions,
@@ -63,7 +74,7 @@ try {
     error instanceof Error ? error.message : String(error),
   );
   translationQueue = new Queue<TranslationJobData>(
-    QUEUE_NAME,
+    TRANSLATION_QUEUE_NAME,
     process.env.REDIS_URL || 'redis://127.0.0.1:6379',
     { redis: bullRedisOptions },
   );
@@ -103,6 +114,38 @@ async function markQueuedForFeed(
       error instanceof Error ? error.message : String(error),
     );
   }
+}
+
+async function markBackfillRun(
+  runId: number,
+  data: {
+    status?: string;
+    progress?: number;
+    progress_text?: string | null;
+    started_at?: Date | null;
+    finished_at?: Date | null;
+    error?: string | null;
+    stats?: unknown;
+    bull_job_id?: string | null;
+  },
+): Promise<void> {
+  const prisma = await getPrisma();
+  await prisma.systemJobRun.update({
+    where: { id: runId },
+    data: {
+      ...data,
+      stats: data.stats as any,
+    },
+  });
+}
+
+async function isBackfillRunCancelled(runId: number): Promise<boolean> {
+  const prisma = await getPrisma();
+  const run = await prisma.systemJobRun.findUnique({
+    where: { id: runId },
+    select: { status: true },
+  });
+  return run?.status === 'cancelled';
 }
 
 export async function enqueueTranslateNewArticles(
@@ -197,7 +240,7 @@ export async function enqueueTranslateFeedAll(
       totalHint = await prisma.article.count({
         where: {
           feed_id: feedId,
-          OR: [{ title_zh: null }, { title_zh: '' }],
+          is_translated: false,
         },
       });
     } catch {
@@ -228,6 +271,126 @@ export async function enqueueTranslateFeedAll(
   }
 }
 
+export async function enqueueTranslateBackfill(
+  runId: number,
+): Promise<Queue.Job<TranslationJobData> | null> {
+  if (!isTranslationQueueEnabled()) {
+    console.warn('[TranslationQueue] TRANSLATION_QUEUE_ENABLED=0，跳过扫尾入队');
+    await markBackfillRun(runId, {
+      status: 'failed',
+      finished_at: new Date(),
+      progress_text: '翻译队列已禁用',
+      error: 'TRANSLATION_QUEUE_ENABLED=0',
+    });
+    return null;
+  }
+  if (!isRedisAvailable) {
+    console.warn('[TranslationQueue] Redis 不可用，跳过扫尾入队');
+    await markBackfillRun(runId, {
+      status: 'failed',
+      finished_at: new Date(),
+      progress_text: 'Redis 不可用',
+      error: 'Redis 不可用',
+    });
+    return null;
+  }
+  if (!Number.isInteger(runId) || runId <= 0) return null;
+
+  try {
+    const prisma = await getPrisma();
+    const jobRow = await prisma.systemJob.findUnique({
+      where: { key: TRANSLATION_BACKFILL_JOB_KEY },
+      select: { config: true },
+    });
+    parseTranslationBackfillConfig(jobRow?.config);
+
+    const job = await translationQueue.add(
+      { type: 'backfill', runId },
+      {
+        jobId: `translation-backfill-${runId}`,
+        attempts: 1,
+        removeOnComplete: 50,
+        removeOnFail: 100,
+      },
+    );
+    await markBackfillRun(runId, {
+      status: 'queued',
+      bull_job_id: String(job.id),
+    });
+    return job;
+  } catch (error) {
+    await markBackfillRun(runId, {
+      status: 'failed',
+      finished_at: new Date(),
+      progress_text: '入队失败',
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
+export async function cancelTranslationBackfillRun(runId: number): Promise<boolean> {
+  const prisma = await getPrisma();
+  const run = await prisma.systemJobRun.findUnique({ where: { id: runId } });
+  if (!run || run.job_key !== TRANSLATION_BACKFILL_JOB_KEY) return false;
+  if (run.status === 'success' || run.status === 'failed' || run.status === 'cancelled') {
+    return false;
+  }
+  await markBackfillRun(runId, {
+    status: 'cancelled',
+    progress_text: '取消中…',
+    finished_at: new Date(),
+  });
+  if (run.bull_job_id) {
+    try {
+      const job = await translationQueue.getJob(run.bull_job_id);
+      if (job) {
+        const state = await job.getState();
+        if (state === 'waiting' || state === 'delayed') await job.remove();
+        // active 任务靠 shouldCancel 在小块间隙退出；此处再尝试 moveToFailed 打断
+        if (state === 'active') {
+          try {
+            await job.moveToFailed({ message: 'cancelled by admin' }, true);
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+  return true;
+}
+
+/** 回收进程中断留下的 queued/running 扫尾记录 */
+export async function recoverStaleTranslationBackfillRuns(
+  staleMinutes = 45,
+): Promise<number> {
+  const prisma = await getPrisma();
+  const cutoff = new Date(Date.now() - staleMinutes * 60_000);
+  const result = await prisma.systemJobRun.updateMany({
+    where: {
+      job_key: TRANSLATION_BACKFILL_JOB_KEY,
+      status: { in: ['queued', 'running'] },
+      OR: [
+        { started_at: { lt: cutoff } },
+        { AND: [{ started_at: null }, { created_at: { lt: cutoff } }] },
+      ],
+    },
+    data: {
+      status: 'failed',
+      finished_at: new Date(),
+      progress_text: '超时中止（僵尸任务回收）',
+      error: `超过 ${staleMinutes} 分钟仍为 queued/running`,
+    },
+  });
+  if (result.count) {
+    console.warn(`[TranslationQueue] 回收僵尸扫尾 runs=${result.count}`);
+  }
+  return result.count;
+}
+
 export function startTranslationWorker(): void {
   if (workerStarted) return;
   workerStarted = true;
@@ -241,10 +404,91 @@ export function startTranslationWorker(): void {
     return;
   }
 
+  void recoverStaleTranslationBackfillRuns().catch((err) => {
+    console.warn(
+      '[TranslationQueue] 僵尸扫尾回收失败:',
+      err instanceof Error ? err.message : String(err),
+    );
+  });
+
   console.log('Starting translation worker...');
   // 翻译接口限流严，concurrency=1，批次内再批量提交
   translationQueue.process(1, async (job: Queue.Job<TranslationJobData>) => {
     const data = job.data;
+
+    if (data.type === 'backfill') {
+      const runId = data.runId;
+      if (await isBackfillRunCancelled(runId)) {
+        return { cancelled: true };
+      }
+      if (await hasActiveTranslationBackfillRun(runId)) {
+        await markBackfillRun(runId, {
+          status: 'cancelled',
+          finished_at: new Date(),
+          progress_text: '跳过（已有运行中）',
+          error: '已有 queued/running 的 translation.backfill',
+        });
+        return { skipped: true };
+      }
+
+      await markBackfillRun(runId, {
+        status: 'running',
+        started_at: new Date(),
+        progress: 0,
+        progress_text: '开始扫尾',
+      });
+
+      try {
+        const stats = await runTranslationBackfill({
+          runId,
+          shouldCancel: () => isBackfillRunCancelled(runId),
+          onProgress: async (p) => {
+            if (await isBackfillRunCancelled(runId)) return;
+            await markBackfillRun(runId, {
+              progress: p.progress,
+              progress_text: p.progress_text,
+              stats: p.stats,
+            });
+          },
+        });
+
+        if (stats.cancelled || (await isBackfillRunCancelled(runId))) {
+          await markBackfillRun(runId, {
+            status: 'cancelled',
+            progress: 100,
+            progress_text: '已取消',
+            finished_at: new Date(),
+            stats,
+          });
+          return stats;
+        }
+
+        await markBackfillRun(runId, {
+          status: 'success',
+          progress: 100,
+          progress_text:
+            `标题 ${stats.titleTranslated}/${stats.titleScanned}` +
+            ` · 正文 ${stats.fulltextSuccess}/${stats.fulltextScanned}`,
+          finished_at: new Date(),
+          stats,
+        });
+        console.log(
+          `[TranslationQueue] 扫尾完成 runId=${runId} ` +
+            `title=${stats.titleTranslated}/${stats.titleScanned} ` +
+            `fulltext=${stats.fulltextSuccess}/${stats.fulltextScanned}`,
+        );
+        return stats;
+      } catch (error) {
+        await markBackfillRun(runId, {
+          status: 'failed',
+          finished_at: new Date(),
+          progress_text: '扫尾失败',
+          error: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
+    }
+
     try {
       if (data.type === 'new_articles') {
         const result = await translateArticlesByIdsForFeed(data.feedId, data.articleIds);

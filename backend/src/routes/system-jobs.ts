@@ -27,10 +27,20 @@ import {
 } from '../services/fulltext/fulltextQueue';
 import { BUILTIN_JOBS, getBuiltinMeta } from '../services/jobs/jobRegistry';
 import { reloadJobSchedules } from '../services/jobs/jobScheduler';
+import { hasActiveTranslationBackfillRun } from '../services/translation/translationBackfill';
+import {
+  DEFAULT_TRANSLATION_BACKFILL_CONFIG,
+  TRANSLATION_BACKFILL_JOB_KEY,
+} from '../services/translation/translationBackfillConfig';
+import {
+  cancelTranslationBackfillRun,
+  enqueueTranslateBackfill,
+} from '../services/translation/translationQueue';
 
 const TRIGGERABLE_JOB_KEYS = new Set([
   DEDUP_JOB_KEY,
   FULLTEXT_JOB_KEY,
+  TRANSLATION_BACKFILL_JOB_KEY,
   AI_REPORT_TICK_JOB_KEY,
   CALENDAR_FUTURE_SCAN_JOB_KEY,
 ]);
@@ -120,6 +130,9 @@ const systemJobsRoutes: FastifyPluginAsync = async (fastify) => {
     if (!meta) return res.status(404).send({ error: '任务不存在' });
     if (key === CALENDAR_FUTURE_SCAN_JOB_KEY) {
       return res.send({ config: { ...DEFAULT_FUTURE_SCAN_CONFIG } });
+    }
+    if (key === TRANSLATION_BACKFILL_JOB_KEY) {
+      return res.send({ config: { ...DEFAULT_TRANSLATION_BACKFILL_CONFIG } });
     }
     return res.send({ config: meta.config || {} });
   });
@@ -300,6 +313,27 @@ const systemJobsRoutes: FastifyPluginAsync = async (fastify) => {
       return res.send({ run, bull_job_id: bull.id });
     }
 
+    if (key === TRANSLATION_BACKFILL_JOB_KEY) {
+      if (await hasActiveTranslationBackfillRun()) {
+        return res.status(409).send({ error: '任务正在运行中' });
+      }
+      const run = await prisma.systemJobRun.create({
+        data: {
+          job_key: key,
+          status: 'queued',
+          progress: 0,
+          progress_text: '手动扫尾',
+          triggered_by: 'manual',
+          stats: body as any,
+        },
+      });
+      const bull = await enqueueTranslateBackfill(run.id);
+      if (!bull) {
+        return res.status(503).send({ error: '入队失败（Redis 不可用或翻译队列已禁用）', run });
+      }
+      return res.send({ run, bull_job_id: bull.id });
+    }
+
     const mode = body.mode || 'day';
     const run = await prisma.systemJobRun.create({
       data: {
@@ -352,6 +386,13 @@ const systemJobsRoutes: FastifyPluginAsync = async (fastify) => {
 
     if (run.job_key === FULLTEXT_JOB_KEY) {
       const ok = await cancelFulltextRun(id);
+      if (!ok) return res.status(400).send({ error: '当前状态不可取消' });
+      const updated = await prisma.systemJobRun.findUnique({ where: { id } });
+      return res.send({ run: updated });
+    }
+
+    if (run.job_key === TRANSLATION_BACKFILL_JOB_KEY) {
+      const ok = await cancelTranslationBackfillRun(id);
       if (!ok) return res.status(400).send({ error: '当前状态不可取消' });
       const updated = await prisma.systemJobRun.findUnique({ where: { id } });
       return res.send({ run: updated });

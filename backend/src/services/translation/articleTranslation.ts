@@ -243,6 +243,7 @@ async function translateArticlesBatch(
         data: {
           ...(patch.title_zh != null ? { title_zh: patch.title_zh } : {}),
           ...(patch.description_zh != null ? { description_zh: patch.description_zh } : {}),
+          is_translated: true,
           updated_at: new Date(),
         },
       });
@@ -365,12 +366,12 @@ export async function translateArticlesByIdsForFeed(
   if (!ctx) return { total: uniqueIds.length, translated: 0, failed: 0 };
 
   const prisma = await getPrisma();
-  // 跳过已有中文标题的，避免重复；有多少待译就立刻翻多少
+  // 跳过已译文章，避免重复；有多少待译就立刻翻多少
   const rows = await prisma.article.findMany({
     where: {
       feed_id: feedId,
       id: { in: uniqueIds },
-      OR: [{ title_zh: null }, { title_zh: '' }],
+      is_translated: false,
     },
     select: { id: true, title: true, description: true },
   });
@@ -420,7 +421,7 @@ export async function translateAllArticlesForFeed(feedId: number): Promise<Trans
   const articles = await prisma.article.findMany({
     where: {
       feed_id: feedId,
-      OR: [{ title_zh: null }, { title_zh: '' }],
+      is_translated: false,
     },
     select: { id: true, title: true, description: true },
     orderBy: [{ created_at: 'desc' }, { id: 'desc' }],

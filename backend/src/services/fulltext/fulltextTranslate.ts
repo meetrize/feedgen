@@ -306,16 +306,13 @@ export async function translateArticleFulltextForUser(
 
   if (!force && ctx.translationStatus === 'pending') {
     const running = getFulltextTranslateProgress(articleId);
+    // 仅当本进程内确有进行中的翻译时跳过；否则视为僵尸 pending，允许重试
     if (running?.status === 'running') {
       return toResult({
         ...ctx,
         translationStatus: 'pending',
       });
     }
-    return toResult({
-      ...ctx,
-      translationStatus: 'pending',
-    });
   }
 
   if (!looksMostlyEnglish(ctx.bodyText || ctx.bodyHtml)) {

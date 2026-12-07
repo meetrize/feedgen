@@ -14,6 +14,9 @@ import {
 import { formatLocalDay } from '../dedup/dedupService';
 import { FULLTEXT_JOB_KEY } from '../fulltext/fulltextConfig';
 import { enqueueFulltextBackfill } from '../fulltext/fulltextQueue';
+import { hasActiveTranslationBackfillRun } from '../translation/translationBackfill';
+import { TRANSLATION_BACKFILL_JOB_KEY } from '../translation/translationBackfillConfig';
+import { enqueueTranslateBackfill } from '../translation/translationQueue';
 import { ensureBuiltinJobsSeeded } from './jobRegistry';
 
 type ScheduledHandle = { stop: () => void };
@@ -57,6 +60,25 @@ async function triggerCronJob(jobKey: string): Promise<void> {
       },
     });
     await enqueueFulltextBackfill(run.id);
+    return;
+  }
+
+  if (jobKey === TRANSLATION_BACKFILL_JOB_KEY) {
+    if (await hasActiveTranslationBackfillRun()) {
+      console.log('[JobScheduler] translation.backfill 跳过（已有运行中）');
+      return;
+    }
+    const run = await prisma.systemJobRun.create({
+      data: {
+        job_key: jobKey,
+        status: 'queued',
+        progress: 0,
+        progress_text: '定时扫尾',
+        triggered_by: 'cron',
+        stats: {},
+      },
+    });
+    await enqueueTranslateBackfill(run.id);
     return;
   }
 

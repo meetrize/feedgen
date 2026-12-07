@@ -10,6 +10,11 @@ import {
   FULLTEXT_JOB_KEY,
   FULLTEXT_QUEUE_NAME,
 } from '../fulltext/fulltextConfig';
+import {
+  DEFAULT_TRANSLATION_BACKFILL_CONFIG,
+  TRANSLATION_BACKFILL_JOB_KEY,
+  TRANSLATION_QUEUE_NAME,
+} from '../translation/translationBackfillConfig';
 
 export type BuiltinJobMeta = {
   key: string;
@@ -46,6 +51,18 @@ export const BUILTIN_JOBS: BuiltinJobMeta[] = [
     enabled: true,
     queue_name: FULLTEXT_QUEUE_NAME,
     config: { ...DEFAULT_FULLTEXT_CONFIG },
+    runnable: true,
+    readonly: false,
+  },
+  {
+    key: TRANSLATION_BACKFILL_JOB_KEY,
+    name: '文章翻译扫尾',
+    description:
+      '每 10 分钟扫描未译私有 Feed：批量补译标题/摘要与正文；爬取入队为快路径，本任务负责漏译扫尾',
+    cron: '*/10 * * * *',
+    enabled: true,
+    queue_name: TRANSLATION_QUEUE_NAME,
+    config: { ...DEFAULT_TRANSLATION_BACKFILL_CONFIG },
     runnable: true,
     readonly: false,
   },
