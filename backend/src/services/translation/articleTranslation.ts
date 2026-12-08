@@ -2,6 +2,7 @@ import { getPrisma } from '../../server';
 import { addThemeMatchJob } from '../theme/themeMatchQueue';
 import { isTranslationEnabled, textTranslateEnToZh, textTranslateEnToZhBatch } from './translateClient';
 import {
+  markTranslationCancelled,
   markTranslationDone,
   markTranslationFailed,
   markTranslationRunning,
@@ -12,6 +13,7 @@ export type TranslateBatchOptions = {
   feedId?: number;
   feedTitle?: string | null;
   jobType?: 'new_articles' | 'feed_all';
+  shouldCancel?: () => boolean | Promise<boolean>;
 };
 
 export type NewArticleForTranslation = {
@@ -138,6 +140,24 @@ async function translateArticlesBatch(
     `[Translation] 用户 ${userId} 批量翻译 ${articles.length} 篇（去重后 ${uniqueTexts.length} 条文案）`,
   );
 
+  const isCancelled = async (): Promise<boolean> => {
+    if (!options?.shouldCancel) return false;
+    return Boolean(await options.shouldCancel());
+  };
+
+  if (await isCancelled()) {
+    if (reportProgress) {
+      markTranslationCancelled({ userId, feedId: feedId as number });
+    }
+    return {
+      total: articles.length,
+      translated: 0,
+      failed: 0,
+      aborted: true,
+      error: '翻译已取消',
+    };
+  }
+
   if (reportProgress) {
     markTranslationRunning({
       userId,
@@ -150,7 +170,10 @@ async function translateArticlesBatch(
 
   let translations: string[];
   try {
-    translations = await textTranslateEnToZhBatch(userId, uniqueTexts, {
+    const batchOpts: {
+      onChunk?: (info: { processed: number; total: number; chunkIndex: number; chunkCount: number }) => void;
+      shouldCancel?: () => boolean | Promise<boolean>;
+    } = {
       onChunk: (info) => {
         if (!reportProgress) return;
         updateTranslationProgress({
@@ -160,8 +183,25 @@ async function translateArticlesBatch(
           total: info.total,
         });
       },
-    });
+    };
+    if (options?.shouldCancel) batchOpts.shouldCancel = options.shouldCancel;
+    translations = await textTranslateEnToZhBatch(userId, uniqueTexts, batchOpts);
   } catch (error) {
+    const cancelled =
+      Boolean((error as { cancelled?: boolean })?.cancelled) ||
+      /翻译已取消/.test(String((error as Error)?.message || error || ''));
+    if (cancelled) {
+      if (reportProgress) {
+        markTranslationCancelled({ userId, feedId: feedId as number });
+      }
+      return {
+        total: articles.length,
+        translated: 0,
+        failed: 0,
+        aborted: true,
+        error: '翻译已取消',
+      };
+    }
     const message = error instanceof Error ? error.message : String(error);
     console.warn(`[Translation] 批量翻译失败:`, message);
     if (isFatalTranslationError(error)) {
@@ -179,6 +219,18 @@ async function translateArticlesBatch(
     // 非致命：降级逐条，尽量多译几篇
     translations = [];
     for (let i = 0; i < uniqueTexts.length; i += 1) {
+      if (await isCancelled()) {
+        if (reportProgress) {
+          markTranslationCancelled({ userId, feedId: feedId as number });
+        }
+        return {
+          total: articles.length,
+          translated: 0,
+          failed: 0,
+          aborted: true,
+          error: '翻译已取消',
+        };
+      }
       const text = uniqueTexts[i]!;
       try {
         translations.push(await textTranslateEnToZh(userId, text));
@@ -358,6 +410,7 @@ export async function translateNewArticlesForFeed(
 export async function translateArticlesByIdsForFeed(
   feedId: number,
   articleIds: number[],
+  options?: { shouldCancel?: () => boolean | Promise<boolean> },
 ): Promise<TranslateFeedResult> {
   const uniqueIds = [...new Set(articleIds.filter((id) => Number.isInteger(id) && id > 0))];
   if (!uniqueIds.length) return { total: 0, translated: 0, failed: 0 };
@@ -378,6 +431,12 @@ export async function translateArticlesByIdsForFeed(
   if (!rows.length) {
     return { total: 0, translated: 0, failed: 0 };
   }
+  const batchOptions: TranslateBatchOptions = {
+    feedId,
+    feedTitle: ctx.feedTitle,
+    jobType: 'new_articles',
+  };
+  if (options?.shouldCancel) batchOptions.shouldCancel = options.shouldCancel;
   return translateArticlesBatch(
     ctx.userId,
     rows.map((row: { id: number; title: string; description: string | null }) => ({
@@ -385,18 +444,17 @@ export async function translateArticlesByIdsForFeed(
       title: row.title,
       description: row.description,
     })),
-    {
-      feedId,
-      feedTitle: ctx.feedTitle,
-      jobType: 'new_articles',
-    },
+    batchOptions,
   );
 }
 
 /** Feed 待译文章翻译（队列 feed_all / 兼容旧同步调用）
  * 只处理尚未有中文标题的文章；1～2 篇也立刻提交，不会攒到 20 才开始。
  */
-export async function translateAllArticlesForFeed(feedId: number): Promise<TranslateFeedResult> {
+export async function translateAllArticlesForFeed(
+  feedId: number,
+  options?: { shouldCancel?: () => boolean | Promise<boolean> },
+): Promise<TranslateFeedResult> {
   const prisma = await getPrisma();
   const feed = await prisma.feed.findUnique({
     where: { id: feedId },
@@ -435,6 +493,12 @@ export async function translateAllArticlesForFeed(feedId: number): Promise<Trans
   console.log(
     `[Translation] Feed ${feedId} 待译批量翻译，共 ${articles.length} 篇（用户 ${userId}）`,
   );
+  const batchOptions: TranslateBatchOptions = {
+    feedId,
+    feedTitle: feed.title || null,
+    jobType: 'feed_all',
+  };
+  if (options?.shouldCancel) batchOptions.shouldCancel = options.shouldCancel;
   return translateArticlesBatch(
     userId,
     articles.map((article: { id: number; title: string; description: string | null }) => ({
@@ -442,10 +506,6 @@ export async function translateAllArticlesForFeed(feedId: number): Promise<Trans
       title: article.title,
       description: article.description,
     })),
-    {
-      feedId,
-      feedTitle: feed.title || null,
-      jobType: 'feed_all',
-    },
+    batchOptions,
   );
 }

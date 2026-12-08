@@ -265,8 +265,8 @@
       align-items: center;
       gap: 0.45rem;
       min-width: 0;
-      max-width: min(280px, 42vw);
-      padding: 4px 10px;
+      max-width: min(320px, 48vw);
+      padding: 4px 8px 4px 10px;
       border: 1px solid #c6d8f0;
       border-radius: 999px;
       background: #f0f6ff;
@@ -290,6 +290,12 @@
       border-color: #b7e0c5;
       background: #f0faf3;
       color: #1a7f37;
+    }
+
+    #reader-translation-queue-status.is-cancelled {
+      border-color: #d0d7de;
+      background: #f6f8fa;
+      color: #57606a;
     }
 
     #reader-translation-queue-status .reader-translation-queue-text {
@@ -325,6 +331,52 @@
 
     #reader-translation-queue-status.is-done .reader-translation-queue-bar-fill {
       background: #1a7f37;
+    }
+
+    #reader-translation-queue-status.is-cancelled .reader-translation-queue-bar-fill {
+      background: #8c959f;
+    }
+
+    #reader-translation-queue-stop-btn {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex: 0 0 auto;
+      width: 18px;
+      height: 18px;
+      margin: 0;
+      padding: 0;
+      border: none;
+      border-radius: 50%;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      opacity: 0.72;
+    }
+
+    #reader-translation-queue-stop-btn:hover {
+      opacity: 1;
+      background: rgba(29, 78, 216, 0.12);
+    }
+
+    #reader-translation-queue-status.is-error #reader-translation-queue-stop-btn:hover {
+      background: rgba(207, 34, 46, 0.12);
+    }
+
+    #reader-translation-queue-stop-btn:disabled {
+      opacity: 0.4;
+      cursor: wait;
+    }
+
+    #reader-translation-queue-status.can-stop #reader-translation-queue-stop-btn {
+      display: inline-flex;
+    }
+
+    #reader-translation-queue-stop-btn .reader-translation-queue-stop-icon,
+    #reader-translation-queue-stop-btn svg {
+      width: 12px;
+      height: 12px;
+      display: block;
     }
 
     #article-reader-current-feed {
@@ -4542,6 +4594,14 @@
               <span class="reader-translation-queue-bar hidden" aria-hidden="true">
                 <span class="reader-translation-queue-bar-fill"></span>
               </span>
+              <button
+                id="reader-translation-queue-stop-btn"
+                type="button"
+                aria-label="停止翻译"
+                title="停止翻译"
+              >
+                <i class="reader-translation-queue-stop-icon" data-lucide="square" aria-hidden="true"></i>
+              </button>
             </div>
             <button id="article-reader-clear-tag-filter" type="button" class="article-reader-clear-tag-filter hidden" data-tip="清除主题筛选" aria-label="清除主题筛选">×</button>
           </div>

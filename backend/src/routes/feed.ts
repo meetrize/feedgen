@@ -7,6 +7,7 @@ import { recordCrawlerTaskHistory } from '../services/crawlerTaskHistory';
 import { isTranslationEnabled } from '../services/translation/translateClient';
 import { getTranslationProgress } from '../services/translation/translationProgress';
 import {
+  cancelTranslateFeed,
   enqueueTranslateFeedAll,
   enqueueTranslateNewArticles,
 } from '../services/translation/translationQueue';
@@ -497,6 +498,47 @@ const feedRoutes: FastifyPluginAsync = async (fastify) => {
     } catch (error) {
       req.log.error(error);
       return res.status(500).send({ error: 'Failed to load translation progress' });
+    }
+  });
+
+  // 手动停止 Feed 翻译任务（排队中 / 进行中）
+  fastify.post('/:id/translate/cancel', async (req: any, res: any) => {
+    try {
+      const authHeader = req.headers.authorization;
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return res.status(401).send({ error: 'Authentication required' });
+      }
+      const decoded: any = await req.jwtVerify();
+      const userId = decoded.userId;
+      const feedId = parseInt(req.params.id as string);
+      if (!Number.isFinite(feedId) || feedId <= 0) {
+        return res.status(400).send({ error: '无效的 Feed ID' });
+      }
+
+      const existingFeed = await prisma.feed.findFirst({
+        where: { id: feedId, user_id: userId },
+        select: { id: true },
+      });
+      if (!existingFeed) {
+        return res.status(404).send({ error: 'Feed not found' });
+      }
+
+      const result = await cancelTranslateFeed(feedId);
+      if (!result.cancelled) {
+        return {
+          cancelled: false,
+          message: '当前没有可停止的翻译任务',
+          progress: result.progress || getTranslationProgress(userId, feedId),
+        };
+      }
+      return {
+        cancelled: true,
+        message: '已停止翻译任务',
+        progress: result.progress || getTranslationProgress(userId, feedId),
+      };
+    } catch (error) {
+      req.log.error(error);
+      return res.status(500).send({ error: '停止翻译失败' });
     }
   });
 

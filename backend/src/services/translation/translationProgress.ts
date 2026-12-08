@@ -1,4 +1,10 @@
-export type TranslationQueueStatus = 'idle' | 'queued' | 'running' | 'done' | 'failed';
+export type TranslationQueueStatus =
+  | 'idle'
+  | 'queued'
+  | 'running'
+  | 'done'
+  | 'failed'
+  | 'cancelled';
 
 export type TranslationProgress = {
   status: TranslationQueueStatus;
@@ -53,6 +59,9 @@ function buildMessage(progress: TranslationProgress): string {
   }
   if (progress.status === 'failed') {
     return progress.error || '翻译失败';
+  }
+  if (progress.status === 'cancelled') {
+    return '翻译已停止';
   }
   return '';
 }
@@ -222,6 +231,32 @@ export function markTranslationFailed(input: {
     started_at: prev?.started_at || now,
     finished_at: now,
     error: String(input.error || '翻译失败').slice(0, 500),
+    user_id: input.userId,
+    message: null,
+  });
+}
+
+export function markTranslationCancelled(input: {
+  userId: number;
+  feedId: number;
+}): TranslationProgress {
+  const key = keyOf(input.userId, input.feedId);
+  const prev = progressByFeed.get(key);
+  const now = Date.now();
+  return touch({
+    status: 'cancelled',
+    feed_id: input.feedId,
+    feed_title: prev?.feed_title ?? null,
+    job_type: prev?.job_type ?? null,
+    processed: prev?.processed || 0,
+    total: prev?.total || 0,
+    translated_articles: prev?.translated_articles || 0,
+    failed_articles: prev?.failed_articles || 0,
+    percent: prev?.percent || 0,
+    updated_at: now,
+    started_at: prev?.started_at || now,
+    finished_at: now,
+    error: null,
     user_id: input.userId,
     message: null,
   });

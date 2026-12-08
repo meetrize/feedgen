@@ -15,6 +15,8 @@ import {
   TRANSLATION_QUEUE_NAME,
 } from './translationBackfillConfig';
 import {
+  getTranslationProgress,
+  markTranslationCancelled,
   markTranslationFailed,
   markTranslationQueued,
 } from './translationProgress';
@@ -31,6 +33,21 @@ const bullRedisOptions = { maxRetriesPerRequest: null };
 let translationQueue: Queue.Queue<TranslationJobData>;
 let isRedisAvailable = true;
 let workerStarted = false;
+
+/** 用户主动停止时写入；worker 在批次间隙检查 */
+const cancelledFeedIds = new Set<number>();
+
+function clearTranslateFeedCancel(feedId: number): void {
+  cancelledFeedIds.delete(feedId);
+}
+
+export function isTranslateFeedCancelled(feedId: number): boolean {
+  return cancelledFeedIds.has(feedId);
+}
+
+function requestTranslateFeedCancel(feedId: number): void {
+  cancelledFeedIds.add(feedId);
+}
 
 function isTranslationQueueEnabled(): boolean {
   return process.env.TRANSLATION_QUEUE_ENABLED !== '0';
@@ -166,6 +183,7 @@ export async function enqueueTranslateNewArticles(
   if (!uniqueIds.length) return null;
 
   try {
+    clearTranslateFeedCancel(feedId);
     const job = await translationQueue.add(
       {
         type: 'new_articles',
@@ -217,6 +235,7 @@ export async function enqueueTranslateFeedAll(
   };
 
   try {
+    clearTranslateFeedCancel(feedId);
     try {
       const existing = await translationQueue.getJob(jobId);
       if (existing) {
@@ -327,6 +346,105 @@ export async function enqueueTranslateBackfill(
     });
     return null;
   }
+}
+
+function jobBelongsToFeed(job: Queue.Job<TranslationJobData> | null | undefined, feedId: number): boolean {
+  if (!job?.data) return false;
+  const data = job.data;
+  if (data.type === 'backfill') return false;
+  return Number(data.feedId) === feedId;
+}
+
+/** 停止指定 Feed 的排队/进行中翻译任务（不含系统扫尾 backfill） */
+export async function cancelTranslateFeed(feedId: number): Promise<{
+  cancelled: boolean;
+  progress: ReturnType<typeof getTranslationProgress> | null;
+}> {
+  if (!Number.isInteger(feedId) || feedId <= 0) {
+    return { cancelled: false, progress: null };
+  }
+
+  requestTranslateFeedCancel(feedId);
+
+  let removedOrInterrupted = false;
+  try {
+    const jobs = await translationQueue.getJobs(['waiting', 'delayed', 'active', 'paused']);
+    for (const job of jobs) {
+      if (!jobBelongsToFeed(job, feedId)) continue;
+      try {
+        const state = await job.getState();
+        if (state === 'waiting' || state === 'delayed' || state === 'paused') {
+          await job.remove();
+          removedOrInterrupted = true;
+        } else if (state === 'active') {
+          // 进行中任务靠 shouldCancel 在批次间隙退出；再尝试打断
+          removedOrInterrupted = true;
+          try {
+            await job.moveToFailed({ message: 'cancelled by user' }, true);
+          } catch {
+            /* ignore — worker 会自行退出 */
+          }
+        }
+      } catch {
+        /* ignore per-job errors */
+      }
+    }
+
+    // 兼容固定 jobId：translate-feed-{id}
+    try {
+      const fixed = await translationQueue.getJob(`translate-feed-${feedId}`);
+      if (fixed) {
+        const state = await fixed.getState();
+        if (state === 'waiting' || state === 'delayed' || state === 'paused') {
+          await fixed.remove();
+          removedOrInterrupted = true;
+        } else if (state === 'active') {
+          removedOrInterrupted = true;
+          try {
+            await fixed.moveToFailed({ message: 'cancelled by user' }, true);
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  } catch (error) {
+    console.warn(
+      `[TranslationQueue] 取消任务扫描失败 feedId=${feedId}:`,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+
+  let userId: number | null = null;
+  try {
+    const prisma = await getPrisma();
+    const feed = await prisma.feed.findUnique({
+      where: { id: feedId },
+      select: { user_id: true },
+    });
+    userId = feed?.user_id ?? null;
+  } catch {
+    /* ignore */
+  }
+
+  let progress = userId != null ? getTranslationProgress(userId, feedId) : null;
+  const wasActive =
+    progress?.status === 'queued' ||
+    progress?.status === 'running' ||
+    removedOrInterrupted;
+
+  if (userId != null && wasActive) {
+    progress = markTranslationCancelled({ userId, feedId });
+  }
+
+  // 无活跃任务时也清掉取消标记，避免影响后续入队
+  if (!wasActive) {
+    clearTranslateFeedCancel(feedId);
+  }
+
+  return { cancelled: Boolean(wasActive), progress };
 }
 
 export async function cancelTranslationBackfillRun(runId: number): Promise<boolean> {
@@ -490,30 +608,66 @@ export function startTranslationWorker(): void {
     }
 
     try {
+      if (isTranslateFeedCancelled(data.feedId)) {
+        try {
+          const prisma = await getPrisma();
+          const feed = await prisma.feed.findUnique({
+            where: { id: data.feedId },
+            select: { user_id: true },
+          });
+          if (feed?.user_id) {
+            markTranslationCancelled({ userId: feed.user_id, feedId: data.feedId });
+          }
+        } catch {
+          /* ignore */
+        }
+        clearTranslateFeedCancel(data.feedId);
+        return { cancelled: true };
+      }
+
+      const shouldCancel = () => isTranslateFeedCancelled(data.feedId);
+
       if (data.type === 'new_articles') {
-        const result = await translateArticlesByIdsForFeed(data.feedId, data.articleIds);
+        const result = await translateArticlesByIdsForFeed(data.feedId, data.articleIds, {
+          shouldCancel,
+        });
         console.log(
           `[TranslationQueue] 新增翻译完成 feedId=${data.feedId} ` +
             `translated=${result.translated}/${result.total} failed=${result.failed}` +
             (result.aborted ? ` aborted=${result.error || ''}` : ''),
         );
+        if (result.error === '翻译已取消' || isTranslateFeedCancelled(data.feedId)) {
+          clearTranslateFeedCancel(data.feedId);
+          return { ...result, cancelled: true };
+        }
         if (result.aborted && result.translated === 0) {
           throw new Error(result.error || '翻译失败');
         }
+        clearTranslateFeedCancel(data.feedId);
         return result;
       }
 
-      const result = await translateAllArticlesForFeed(data.feedId);
+      const result = await translateAllArticlesForFeed(data.feedId, { shouldCancel });
       console.log(
         `[TranslationQueue] 全量翻译完成 feedId=${data.feedId} ` +
           `translated=${result.translated}/${result.total} failed=${result.failed}` +
           (result.aborted ? ` aborted=${result.error || ''}` : ''),
       );
+      if (result.error === '翻译已取消' || isTranslateFeedCancelled(data.feedId)) {
+        clearTranslateFeedCancel(data.feedId);
+        return { ...result, cancelled: true };
+      }
       if (result.aborted && result.translated === 0) {
         throw new Error(result.error || '翻译失败');
       }
+      clearTranslateFeedCancel(data.feedId);
       return result;
     } catch (error) {
+      const cancelled =
+        isTranslateFeedCancelled(data.feedId) ||
+        /翻译已取消|cancelled by user/i.test(
+          String((error as Error)?.message || error || ''),
+        );
       try {
         const prisma = await getPrisma();
         const feed = await prisma.feed.findUnique({
@@ -521,14 +675,22 @@ export function startTranslationWorker(): void {
           select: { user_id: true },
         });
         if (feed?.user_id) {
-          markTranslationFailed({
-            userId: feed.user_id,
-            feedId: data.feedId,
-            error: error instanceof Error ? error.message : String(error),
-          });
+          if (cancelled) {
+            markTranslationCancelled({ userId: feed.user_id, feedId: data.feedId });
+          } else {
+            markTranslationFailed({
+              userId: feed.user_id,
+              feedId: data.feedId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
         }
       } catch {
         // ignore progress write failure
+      }
+      clearTranslateFeedCancel(data.feedId);
+      if (cancelled) {
+        return { cancelled: true };
       }
       throw error;
     }

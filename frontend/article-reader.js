@@ -4687,6 +4687,7 @@ let translationQueuePollTimer = null;
 let translationQueuePollFeedId = null;
 let translationQueueHideTimer = null;
 let translationQueueLastStatus = '';
+let translationQueueLastFeedId = null;
 
 function formatTranslationQueueText(progress) {
   if (!progress) return '';
@@ -4712,6 +4713,9 @@ function formatTranslationQueueText(progress) {
   if (status === 'failed') {
     return progress.error || `${prefix}翻译失败`;
   }
+  if (status === 'cancelled') {
+    return `${prefix}翻译已停止`;
+  }
   return '';
 }
 
@@ -4721,17 +4725,24 @@ function renderTranslationQueueStatus(progress) {
   const textEl = el.querySelector('.reader-translation-queue-text');
   const barEl = el.querySelector('.reader-translation-queue-bar');
   const fillEl = el.querySelector('.reader-translation-queue-bar-fill');
+  const stopBtn = document.getElementById('reader-translation-queue-stop-btn');
   if (translationQueueHideTimer) {
     clearTimeout(translationQueueHideTimer);
     translationQueueHideTimer = null;
   }
 
   if (!progress || !progress.status || progress.status === 'idle') {
-    el.classList.remove('is-visible', 'is-error', 'is-done');
+    el.classList.remove('is-visible', 'is-error', 'is-done', 'is-cancelled', 'can-stop');
     if (textEl) textEl.textContent = '';
     if (barEl) barEl.classList.add('hidden');
     if (fillEl) fillEl.style.width = '0%';
+    if (stopBtn instanceof HTMLButtonElement) stopBtn.disabled = false;
     return;
+  }
+
+  const progressFeedId = Number(progress.feed_id);
+  if (Number.isFinite(progressFeedId) && progressFeedId > 0) {
+    translationQueueLastFeedId = progressFeedId;
   }
 
   const text = formatTranslationQueueText(progress);
@@ -4740,6 +4751,15 @@ function renderTranslationQueueStatus(progress) {
   el.classList.add('is-visible');
   el.classList.toggle('is-error', progress.status === 'failed');
   el.classList.toggle('is-done', progress.status === 'done');
+  el.classList.toggle('is-cancelled', progress.status === 'cancelled');
+  const canStop = progress.status === 'queued' || progress.status === 'running';
+  el.classList.toggle('can-stop', canStop);
+  if (stopBtn instanceof HTMLButtonElement && !canStop) {
+    stopBtn.disabled = false;
+  }
+  if (canStop && window.lucide && typeof window.lucide.createIcons === 'function' && stopBtn) {
+    window.lucide.createIcons({ nodes: [stopBtn] });
+  }
 
   const total = Number(progress.total) || 0;
   const percent = Math.max(0, Math.min(100, Number(progress.percent) || 0));
@@ -4756,9 +4776,9 @@ function renderTranslationQueueStatus(progress) {
     }
   }
 
-  if (progress.status === 'done' || progress.status === 'failed') {
+  if (progress.status === 'done' || progress.status === 'failed' || progress.status === 'cancelled') {
     translationQueueHideTimer = setTimeout(() => {
-      el.classList.remove('is-visible', 'is-error', 'is-done');
+      el.classList.remove('is-visible', 'is-error', 'is-done', 'is-cancelled', 'can-stop');
     }, progress.status === 'failed' ? 10000 : 6000);
   }
 }
@@ -4812,13 +4832,88 @@ function startTranslationQueuePolling(feedId) {
       }
     }
 
-    if (status === 'done' || status === 'failed') {
+    if (status === 'done' || status === 'failed' || status === 'cancelled') {
       stopTranslationQueuePolling();
     }
   };
 
   void tick();
   translationQueuePollTimer = setInterval(tick, 1500);
+}
+
+async function cancelTranslationQueueTask() {
+  const headers = authHeaders();
+  if (!headers) return;
+
+  const stopBtn = document.getElementById('reader-translation-queue-stop-btn');
+  const feedId =
+    Number(translationQueuePollFeedId) ||
+    Number(translationQueueLastFeedId) ||
+    0;
+  if (!Number.isFinite(feedId) || feedId <= 0) {
+    renderTranslationQueueStatus({
+      status: 'failed',
+      error: '无法确定要停止的翻译任务',
+      processed: 0,
+      total: 0,
+      percent: 0,
+    });
+    return;
+  }
+
+  if (stopBtn instanceof HTMLButtonElement) stopBtn.disabled = true;
+  try {
+    const res = await fetch(`${API_BASE_URL}/feeds/${feedId}/translate/cancel`, {
+      method: 'POST',
+      headers: { Authorization: headers.Authorization },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || data.message || '停止翻译失败');
+
+    if (data.progress) {
+      renderTranslationQueueStatus(data.progress);
+    } else {
+      renderTranslationQueueStatus({
+        status: data.cancelled ? 'cancelled' : 'failed',
+        feed_id: feedId,
+        message: data.message || (data.cancelled ? '翻译已停止' : '当前没有可停止的翻译任务'),
+        error: data.cancelled ? null : data.message || '当前没有可停止的翻译任务',
+        processed: 0,
+        total: 0,
+        percent: 0,
+      });
+    }
+
+    const status = String(data.progress?.status || (data.cancelled ? 'cancelled' : ''));
+    if (status === 'queued' || status === 'running') {
+      // worker 尚在退出，继续轮询至终态
+      startTranslationQueuePolling(feedId);
+    } else {
+      stopTranslationQueuePolling();
+    }
+  } catch (error) {
+    renderTranslationQueueStatus({
+      status: 'failed',
+      feed_id: feedId,
+      error: error.message || '停止翻译失败',
+      processed: 0,
+      total: 0,
+      percent: 0,
+    });
+  } finally {
+    if (stopBtn instanceof HTMLButtonElement) stopBtn.disabled = false;
+  }
+}
+
+function bindTranslationQueueStopButton() {
+  const stopBtn = document.getElementById('reader-translation-queue-stop-btn');
+  if (!(stopBtn instanceof HTMLButtonElement) || stopBtn.dataset.bound === '1') return;
+  stopBtn.dataset.bound = '1';
+  stopBtn.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    void cancelTranslationQueueTask();
+  });
 }
 
 async function triggerFeedTranslation(feedData) {
@@ -13482,6 +13577,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     showMsg(error.message || '初始化分组菜单失败', true);
   }
 
+  bindTranslationQueueStopButton();
+
   // 若后台已有翻译任务（例如刚爬取入队），恢复顶栏进度显示
   try {
     const existingProgress = await fetchTranslationQueueProgress(
@@ -13493,7 +13590,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     ) {
       renderTranslationQueueStatus(existingProgress);
       startTranslationQueuePolling(existingProgress.feed_id || activeFeedId);
-    } else if (existingProgress && (existingProgress.status === 'done' || existingProgress.status === 'failed')) {
+    } else if (
+      existingProgress &&
+      (existingProgress.status === 'done' ||
+        existingProgress.status === 'failed' ||
+        existingProgress.status === 'cancelled')
+    ) {
       renderTranslationQueueStatus(existingProgress);
     }
   } catch {

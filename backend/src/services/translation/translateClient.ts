@@ -77,7 +77,10 @@ export type TranslateBatchProgressInfo = {
 export async function textTranslateEnToZhBatch(
   userId: number,
   texts: string[],
-  options?: { onChunk?: (info: TranslateBatchProgressInfo) => void },
+  options?: {
+    onChunk?: (info: TranslateBatchProgressInfo) => void;
+    shouldCancel?: () => boolean | Promise<boolean>;
+  },
 ): Promise<string[]> {
   if (!texts.length) return [];
 
@@ -101,6 +104,11 @@ export async function textTranslateEnToZhBatch(
   const total = normalized.length;
 
   for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex += 1) {
+    if (options?.shouldCancel && (await options.shouldCancel())) {
+      const err = new Error('翻译已取消');
+      (err as Error & { cancelled?: boolean }).cancelled = true;
+      throw err;
+    }
     const chunk = chunks[chunkIndex]!;
     let translated: string[];
     if (config.provider === 'mtran') {
