@@ -192,6 +192,8 @@ export async function enqueueTranslateNewArticles(
       },
       {
         jobId: `translate-new-${feedId}-${Date.now()}`,
+        // 用户触发/爬取新增优先于系统扫尾
+        priority: 2,
         attempts: 3,
         backoff: { type: 'exponential', delay: 3000 },
         removeOnComplete: 100,
@@ -228,6 +230,8 @@ export async function enqueueTranslateFeedAll(
   };
   const jobOpts = {
     jobId,
+    // 手动「执行翻译」优先级最高，避免被 cron 扫尾堵住
+    priority: 1,
     attempts: 2,
     backoff: { type: 'exponential' as const, delay: 5000 },
     removeOnComplete: 50,
@@ -236,22 +240,6 @@ export async function enqueueTranslateFeedAll(
 
   try {
     clearTranslateFeedCancel(feedId);
-    try {
-      const existing = await translationQueue.getJob(jobId);
-      if (existing) {
-        const state = await existing.getState();
-        if (state === 'completed' || state === 'failed') {
-          await existing.remove();
-        } else if (state === 'active' || state === 'waiting' || state === 'delayed') {
-          await markQueuedForFeed(feedId, 'feed_all');
-          return existing;
-        }
-      }
-    } catch {
-      // ignore lookup errors
-    }
-
-    const job = await translationQueue.add(payload, jobOpts);
     let totalHint = 0;
     try {
       const prisma = await getPrisma();
@@ -265,17 +253,44 @@ export async function enqueueTranslateFeedAll(
     } catch {
       // ignore
     }
+
+    try {
+      const existing = await translationQueue.getJob(jobId);
+      if (existing) {
+        const state = await existing.getState();
+        if (state === 'completed' || state === 'failed') {
+          await existing.remove();
+        } else if (state === 'active' || state === 'waiting' || state === 'delayed') {
+          // 复用已有任务时也要刷新待译条数，避免沿用上次进度里的 total=1
+          await markQueuedForFeed(feedId, 'feed_all', totalHint);
+          return existing;
+        }
+      }
+    } catch {
+      // ignore lookup errors
+    }
+
+    const job = await translationQueue.add(payload, jobOpts);
     await markQueuedForFeed(feedId, 'feed_all', totalHint);
     return job;
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     if (/Job .* already exists|already exists/i.test(msg)) {
       try {
+        let totalHint = 0;
+        try {
+          const prisma = await getPrisma();
+          totalHint = await prisma.article.count({
+            where: { feed_id: feedId, is_translated: false },
+          });
+        } catch {
+          // ignore
+        }
         const job = await translationQueue.add(payload, {
           ...jobOpts,
           jobId: `${jobId}-${Date.now()}`,
         });
-        await markQueuedForFeed(feedId, 'feed_all');
+        await markQueuedForFeed(feedId, 'feed_all', totalHint);
         return job;
       } catch (retryError) {
         console.error(
@@ -327,6 +342,8 @@ export async function enqueueTranslateBackfill(
       { type: 'backfill', runId },
       {
         jobId: `translation-backfill-${runId}`,
+        // 系统扫尾让路给用户手动/爬取翻译
+        priority: 10,
         attempts: 1,
         removeOnComplete: 50,
         removeOnFail: 100,
@@ -530,8 +547,14 @@ export function startTranslationWorker(): void {
   });
 
   console.log('Starting translation worker...');
-  // 翻译接口限流严，concurrency=1，批次内再批量提交
-  translationQueue.process(1, async (job: Queue.Job<TranslationJobData>) => {
+  // 本机网关可并行：默认 2；仍低于 API 侧限流器上限。远程严限流时批次内再控速。
+  const workerConcurrencyRaw = Number(process.env.TRANSLATION_WORKER_CONCURRENCY || 2);
+  const workerConcurrency = Math.max(
+    1,
+    Math.min(4, Number.isFinite(workerConcurrencyRaw) ? Math.floor(workerConcurrencyRaw) : 2),
+  );
+  console.log(`[TranslationQueue] worker concurrency=${workerConcurrency}`);
+  translationQueue.process(workerConcurrency, async (job: Queue.Job<TranslationJobData>) => {
     const data = job.data;
 
     if (data.type === 'backfill') {
@@ -682,6 +705,7 @@ export function startTranslationWorker(): void {
               userId: feed.user_id,
               feedId: data.feedId,
               error: error instanceof Error ? error.message : String(error),
+              jobType: data.type === 'feed_all' ? 'feed_all' : 'new_articles',
             });
           }
         }

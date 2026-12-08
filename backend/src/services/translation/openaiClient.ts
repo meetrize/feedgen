@@ -18,8 +18,16 @@ const DEFAULT_REMOTE_CONCURRENCY = 1;
 const DEFAULT_REMOTE_MIN_INTERVAL_MS = 8000;
 const DEFAULT_LOCAL_CONCURRENCY = 4;
 const DEFAULT_LOCAL_MIN_INTERVAL_MS = 0;
-/** 小模型 JSON 批量时 20/8 条都易漏项，本机默认每批 5 条更稳 */
-const DEFAULT_LOCAL_BATCH_SIZE = 5;
+const DEFAULT_LOCAL_GATEWAY_CONCURRENCY = 6;
+/** Ollama 等小模型 JSON 批量易漏项，默认每批 5 条 */
+const DEFAULT_OLLAMA_BATCH_SIZE = 5;
+/** 本机/局域网网关（如 3065）能力更强，默认每批 20 条 */
+const DEFAULT_LOCAL_GATEWAY_BATCH_SIZE = 20;
+/**
+ * 带长 reasoning 的免费/思考模型（如 hy4flash-free）：
+ * 大批次易把 max_tokens 耗在 thinking 上导致 JSON 截断，改用小批。
+ */
+const DEFAULT_THINKING_BATCH_SIZE = 8;
 const MAX_RETRIES_ON_RATE_LIMIT = 4;
 
 type QueueItem = {
@@ -83,19 +91,29 @@ function envNumber(name: string): number | null {
   return Number.isFinite(raw) ? raw : null;
 }
 
+function parseEndpoint(baseUrl: string): { host: string; port: string } | null {
+  const raw = String(baseUrl || '').trim();
+  if (!raw) return null;
+  try {
+    const u = new URL(raw.includes('://') ? raw : `http://${raw}`);
+    return {
+      host: (u.hostname || '').toLowerCase(),
+      port: u.port || (u.protocol === 'https:' ? '443' : '80'),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** 本机 / 局域网 Ollama 或同类 OpenAI 兼容端点：无需远程桥那套严限流 */
 export function isLocalOpenAiCompatibleEndpoint(baseUrl: string): boolean {
   const raw = String(baseUrl || '').trim();
   if (!raw) return false;
-  let host = '';
-  let port = '';
-  try {
-    const u = new URL(raw.includes('://') ? raw : `http://${raw}`);
-    host = (u.hostname || '').toLowerCase();
-    port = u.port || (u.protocol === 'https:' ? '443' : '80');
-  } catch {
+  const parsed = parseEndpoint(raw);
+  if (!parsed) {
     return /localhost|127\.0\.0\.1|0\.0\.0\.0|::1|11434/i.test(raw);
   }
+  const { host, port } = parsed;
   if (
     host === 'localhost' ||
     host === '127.0.0.1' ||
@@ -111,21 +129,30 @@ export function isLocalOpenAiCompatibleEndpoint(baseUrl: string): boolean {
   return false;
 }
 
-function buildLimiter(kind: 'local' | 'remote'): OpenAiRateLimiter {
+/** Ollama 默认端口：小模型，需更小批次 */
+export function isOllamaOpenAiEndpoint(baseUrl: string): boolean {
+  const parsed = parseEndpoint(baseUrl);
+  if (!parsed) return /11434/.test(String(baseUrl || ''));
+  return parsed.port === '11434';
+}
+
+function buildLimiter(kind: 'local' | 'remote' | 'local_gateway'): OpenAiRateLimiter {
   // 远程桥（DeepSeek 等）的 OPENAI_TRANSLATE_* 不能套用到本机 Ollama，否则会被 8s 间隔拖死
-  if (kind === 'local') {
+  if (kind === 'local' || kind === 'local_gateway') {
     const envConc = envNumber('OPENAI_TRANSLATE_LOCAL_CONCURRENCY');
     const envInterval = envNumber('OPENAI_TRANSLATE_LOCAL_MIN_INTERVAL_MS');
+    const defaultConc =
+      kind === 'local_gateway' ? DEFAULT_LOCAL_GATEWAY_CONCURRENCY : DEFAULT_LOCAL_CONCURRENCY;
     const concurrency = Math.max(
       1,
-      Math.min(8, envConc && envConc > 0 ? Math.floor(envConc) : DEFAULT_LOCAL_CONCURRENCY),
+      Math.min(12, envConc && envConc > 0 ? Math.floor(envConc) : defaultConc),
     );
     const minIntervalMs = Math.max(
       0,
       envInterval != null && envInterval >= 0 ? Math.floor(envInterval) : DEFAULT_LOCAL_MIN_INTERVAL_MS,
     );
     console.log(
-      `[OpenAiTranslate] 本机端点限流: concurrency=${concurrency} minIntervalMs=${minIntervalMs}`,
+      `[OpenAiTranslate] ${kind === 'local_gateway' ? '本机网关' : '本机Ollama'}限流: concurrency=${concurrency} minIntervalMs=${minIntervalMs}`,
     );
     return new OpenAiRateLimiter(concurrency, minIntervalMs);
   }
@@ -145,17 +172,78 @@ function buildLimiter(kind: 'local' | 'remote'): OpenAiRateLimiter {
   return new OpenAiRateLimiter(concurrency, minIntervalMs);
 }
 
-const localRateLimiter = buildLimiter('local');
+const localOllamaRateLimiter = buildLimiter('local');
+const localGatewayRateLimiter = buildLimiter('local_gateway');
 const remoteRateLimiter = buildLimiter('remote');
 
 function getRateLimiter(baseUrl: string): OpenAiRateLimiter {
-  return isLocalOpenAiCompatibleEndpoint(baseUrl) ? localRateLimiter : remoteRateLimiter;
+  if (!isLocalOpenAiCompatibleEndpoint(baseUrl)) return remoteRateLimiter;
+  return isOllamaOpenAiEndpoint(baseUrl) ? localOllamaRateLimiter : localGatewayRateLimiter;
 }
 
-function getLocalBatchSize(): number {
+/**
+ * Hy4 系列可用 reasoning_effort=none 关闭思考（实测 hy4flash-free 有效）。
+ * 可用 OPENAI_TRANSLATE_REASONING_EFFORT 覆盖（如 high / none）。
+ */
+export function supportsOpenAiReasoningEffortNone(model: string): boolean {
+  const id = String(model || '').trim().toLowerCase();
+  if (!id) return false;
+  return /hy4|hunyuan/.test(id);
+}
+
+/** 会强制长思考且无法可靠关闭时，才缩小批次 */
+export function isThinkingHeavyOpenAiModel(model: string): boolean {
+  const id = String(model || '').trim().toLowerCase();
+  if (!id) return false;
+  // Hy4 默认走 reasoning_effort=none，不再当重思考模型
+  if (supportsOpenAiReasoningEffortNone(id)) return false;
+  return /thinking|reasoner|r1\b/.test(id);
+}
+
+function resolveReasoningEffort(model: string): string | null {
+  const env = String(process.env.OPENAI_TRANSLATE_REASONING_EFFORT || '')
+    .trim()
+    .toLowerCase();
+  if (env) return env;
+  if (supportsOpenAiReasoningEffortNone(model)) return 'none';
+  return null;
+}
+
+function withReasoningControls(
+  body: Record<string, unknown>,
+  model: string,
+): Record<string, unknown> {
+  const effort = resolveReasoningEffort(model);
+  if (!effort) return body;
+  return {
+    ...body,
+    reasoning_effort: effort,
+  };
+}
+
+function getLocalBatchSize(baseUrl: string, model?: string): number {
   const env = envNumber('OPENAI_TRANSLATE_LOCAL_BATCH_SIZE');
-  if (env != null && env > 0) return Math.min(20, Math.max(1, Math.floor(env)));
-  return DEFAULT_LOCAL_BATCH_SIZE;
+  if (env != null && env > 0) return Math.min(40, Math.max(1, Math.floor(env)));
+  if (isOllamaOpenAiEndpoint(baseUrl)) return DEFAULT_OLLAMA_BATCH_SIZE;
+  if (model && isThinkingHeavyOpenAiModel(model)) return DEFAULT_THINKING_BATCH_SIZE;
+  // 本机网关（3065 等）非思考模型走大批次
+  return DEFAULT_LOCAL_GATEWAY_BATCH_SIZE;
+}
+
+function resolveBatchMaxTokens(opts: {
+  local: boolean;
+  thinking: boolean;
+  textCount: number;
+}): number {
+  const n = Math.max(1, opts.textCount);
+  if (opts.thinking) {
+    // thinking 常占 2k~4k，需给 JSON 正文留足空间
+    return Math.min(16384, Math.max(6144, n * 700));
+  }
+  if (opts.local) {
+    return Math.min(8192, Math.max(1024, n * 180));
+  }
+  return Math.min(8192, Math.max(2048, n * 180));
 }
 
 function sleep(ms: number): Promise<void> {
@@ -216,10 +304,11 @@ function buildBatchPrompt(texts: string[]): string {
 }
 
 function extractTranslatedText(payload: any): string {
-  const content = payload?.choices?.[0]?.message?.content;
-  if (typeof content === 'string') return content.trim();
+  const message = payload?.choices?.[0]?.message;
+  const content = message?.content;
+  if (typeof content === 'string' && content.trim()) return content.trim();
   if (Array.isArray(content)) {
-    return content
+    const joined = content
       .map((part) => {
         if (typeof part === 'string') return part;
         if (part && typeof part.text === 'string') return part.text;
@@ -227,6 +316,21 @@ function extractTranslatedText(payload: any): string {
       })
       .join('')
       .trim();
+    if (joined) return joined;
+  }
+  // 部分网关（model=auto）可能把正文放在 reasoning_content
+  const reasoning = message?.reasoning_content;
+  if (typeof reasoning === 'string' && reasoning.trim()) {
+    const fenced = reasoning.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced?.[1]?.trim()) return fenced[1].trim();
+    const bracket = reasoning.match(/\[[\s\S]*\]/);
+    if (bracket?.[0]) return bracket[0].trim();
+    // 单条翻译：取最后一行非空文本作为兜底
+    const lines = reasoning
+      .split('\n')
+      .map((line: string) => line.trim())
+      .filter(Boolean);
+    if (lines.length) return lines[lines.length - 1]!;
   }
   return '';
 }
@@ -247,19 +351,23 @@ async function translateOnce(config: TranslationConfig, text: string): Promise<s
     throw new Error('OpenAI 兼容接口地址不能为空');
   }
 
+  const thinking = isThinkingHeavyOpenAiModel(model);
   const url = `${baseUrl}/chat/completions`;
   let response;
   try {
     response = await axios.post(
       url,
-      {
+      withReasoningControls(
+        {
+          model,
+          messages: [{ role: 'user', content: buildPrompt(text) }],
+          temperature: 0.1,
+          max_tokens: thinking ? 4096 : 2048,
+        },
         model,
-        messages: [{ role: 'user', content: buildPrompt(text) }],
-        temperature: 0.1,
-        max_tokens: 2048,
-      },
+      ),
       {
-        timeout: 60000,
+        timeout: thinking ? 120000 : 60000,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
@@ -344,21 +452,27 @@ async function translateBatchOnce(config: TranslationConfig, texts: string[]): P
 
   const url = `${baseUrl}/chat/completions`;
   const local = isLocalOpenAiCompatibleEndpoint(baseUrl);
+  const thinking = isThinkingHeavyOpenAiModel(model);
   let response;
   try {
     response = await axios.post(
       url,
-      {
+      withReasoningControls(
+        {
+          model,
+          messages: [{ role: 'user', content: buildBatchPrompt(texts) }],
+          temperature: 0.1,
+          // 未关闭思考时，max_tokens 过小会导致 JSON 被 reasoning 截断
+          max_tokens: resolveBatchMaxTokens({
+            local,
+            thinking,
+            textCount: texts.length,
+          }),
+        },
         model,
-        messages: [{ role: 'user', content: buildBatchPrompt(texts) }],
-        temperature: 0.1,
-        // 本机小模型不必要过大 max_tokens，缩短生成尾延迟
-        max_tokens: local
-          ? Math.min(2048, Math.max(512, texts.length * 120))
-          : Math.min(8192, Math.max(2048, texts.length * 180)),
-      },
+      ),
       {
-        timeout: local ? 90000 : 120000,
+        timeout: thinking ? 180000 : local ? 90000 : 120000,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
@@ -448,9 +562,13 @@ async function translateBatchWithSplitFallback(
     return [...left, ...right];
   }
 
-  const concurrency = local
-    ? Math.max(1, Math.min(texts.length, DEFAULT_LOCAL_CONCURRENCY))
-    : 1;
+  const baseUrl = resolveOpenAiBaseUrl(config);
+  const singleConc = !local
+    ? 1
+    : isOllamaOpenAiEndpoint(baseUrl)
+      ? DEFAULT_LOCAL_CONCURRENCY
+      : DEFAULT_LOCAL_GATEWAY_CONCURRENCY;
+  const concurrency = local ? Math.max(1, Math.min(texts.length, singleConc)) : 1;
   return mapWithConcurrency(texts, concurrency, async (text) => {
     if (!text) return '';
     try {
@@ -473,8 +591,9 @@ export async function openaiTranslateEnToZhBatch(
   }
 
   const baseUrl = resolveOpenAiBaseUrl(config);
+  const model = resolveOpenAiModel(config);
   const local = isLocalOpenAiCompatibleEndpoint(baseUrl);
-  const batchSize = local ? getLocalBatchSize() : normalized.length;
+  const batchSize = local ? getLocalBatchSize(baseUrl, model) : normalized.length;
   const chunks = chunkArray(normalized, batchSize);
   const out: string[] = [];
 

@@ -78,9 +78,12 @@ async function resolveFeedTranslationContext(feedId: number): Promise<{
   return { userId: feed.user_id, feedTitle: feed.title || null };
 }
 
+/** 按文章分块翻译并立刻回写，避免整批中断后「排队很多、成功 0/1」 */
+const ARTICLE_WRITEBACK_CHUNK = 20;
+
 /**
  * 批量翻译文章标题/摘要并回写。
- * 文案按去重后批量提交：每批最多 20 条（上限）；不足 20 也立刻提交实际条数。
+ * 按文章分块（默认 20）：每块译完立即落库；进度按文章数累计。
  */
 async function translateArticlesBatch(
   userId: number,
@@ -94,6 +97,153 @@ async function translateArticlesBatch(
   const feedId = options?.feedId;
   const jobType = options?.jobType || 'new_articles';
   const reportProgress = Number.isInteger(feedId) && (feedId as number) > 0;
+  const totalArticles = articles.length;
+
+  const isCancelled = async (): Promise<boolean> => {
+    if (!options?.shouldCancel) return false;
+    return Boolean(await options.shouldCancel());
+  };
+
+  if (await isCancelled()) {
+    if (reportProgress) {
+      markTranslationCancelled({ userId, feedId: feedId as number });
+    }
+    return {
+      total: totalArticles,
+      translated: 0,
+      failed: 0,
+      aborted: true,
+      error: '翻译已取消',
+    };
+  }
+
+  if (reportProgress) {
+    markTranslationRunning({
+      userId,
+      feedId: feedId as number,
+      feedTitle: options?.feedTitle ?? null,
+      jobType,
+      total: totalArticles,
+    });
+  }
+
+  let translated = 0;
+  let failed = 0;
+
+  for (let offset = 0; offset < articles.length; offset += ARTICLE_WRITEBACK_CHUNK) {
+    if (await isCancelled()) {
+      if (reportProgress) {
+        markTranslationCancelled({ userId, feedId: feedId as number });
+      }
+      return {
+        total: totalArticles,
+        translated,
+        failed,
+        aborted: true,
+        error: '翻译已取消',
+      };
+    }
+
+    const slice = articles.slice(offset, offset + ARTICLE_WRITEBACK_CHUNK);
+    const chunkOpts: ChunkTranslateOptions = {
+      ...options,
+      jobType,
+    };
+    if (reportProgress) {
+      chunkOpts.onTextProgress = (info) => {
+        const chunkShare = slice.length;
+        const within =
+          chunkShare <= 0 ? 0 : (info.processed / Math.max(1, info.total)) * chunkShare;
+        updateTranslationProgress({
+          userId,
+          feedId: feedId as number,
+          jobType,
+          processed: Math.min(totalArticles, Math.floor(offset + within)),
+          total: totalArticles,
+          translatedArticles: translated,
+          failedArticles: failed,
+        });
+      };
+    }
+    const chunkResult = await translateArticlesBatchChunk(userId, slice, chunkOpts);
+
+    if (chunkResult.aborted && chunkResult.error === '翻译已取消') {
+      return {
+        total: totalArticles,
+        translated,
+        failed,
+        aborted: true,
+        error: '翻译已取消',
+      };
+    }
+    if (chunkResult.aborted && chunkResult.translated === 0 && chunkResult.failed === slice.length) {
+      // 致命错误：整段失败
+      const fatalError = chunkResult.error || '翻译失败';
+      if (reportProgress) {
+        markTranslationFailed({
+          userId,
+          feedId: feedId as number,
+          error: fatalError,
+          jobType,
+        });
+      }
+      return {
+        total: totalArticles,
+        translated,
+        failed: failed + chunkResult.failed,
+        aborted: true,
+        error: fatalError,
+      };
+    }
+
+    translated += chunkResult.translated;
+    failed += chunkResult.failed;
+
+    if (reportProgress) {
+      updateTranslationProgress({
+        userId,
+        feedId: feedId as number,
+        jobType,
+        processed: Math.min(totalArticles, offset + slice.length),
+        total: totalArticles,
+        translatedArticles: translated,
+        failedArticles: failed,
+      });
+    }
+  }
+
+  console.log(`[Translation] 批量翻译完成：成功 ${translated}/${totalArticles}，失败 ${failed}`);
+  if (reportProgress) {
+    markTranslationDone({
+      userId,
+      feedId: feedId as number,
+      translatedArticles: translated,
+      failedArticles: failed,
+      total: totalArticles,
+      jobType,
+    });
+  }
+  return { total: totalArticles, translated, failed };
+}
+
+type ChunkTranslateOptions = TranslateBatchOptions & {
+  onTextProgress?: (info: {
+    processed: number;
+    total: number;
+    chunkIndex: number;
+    chunkCount: number;
+  }) => void;
+};
+
+/** 单块文章：去重文案 → 调翻译 API → 立刻回写 DB */
+async function translateArticlesBatchChunk(
+  userId: number,
+  articles: NewArticleForTranslation[],
+  options?: ChunkTranslateOptions,
+): Promise<TranslateFeedResult> {
+  if (!articles.length) {
+    return { total: 0, translated: 0, failed: 0 };
+  }
 
   const prisma = await getPrisma();
   type FieldKind = 'title' | 'description';
@@ -124,15 +274,6 @@ async function translateArticlesBatch(
   }
 
   if (!uniqueTexts.length) {
-    if (reportProgress) {
-      markTranslationDone({
-        userId,
-        feedId: feedId as number,
-        translatedArticles: 0,
-        failedArticles: 0,
-        total: 0,
-      });
-    }
     return { total: articles.length, translated: 0, failed: 0 };
   }
 
@@ -146,9 +287,6 @@ async function translateArticlesBatch(
   };
 
   if (await isCancelled()) {
-    if (reportProgress) {
-      markTranslationCancelled({ userId, feedId: feedId as number });
-    }
     return {
       total: articles.length,
       translated: 0,
@@ -158,30 +296,19 @@ async function translateArticlesBatch(
     };
   }
 
-  if (reportProgress) {
-    markTranslationRunning({
-      userId,
-      feedId: feedId as number,
-      feedTitle: options?.feedTitle ?? null,
-      jobType,
-      total: uniqueTexts.length,
-    });
-  }
-
   let translations: string[];
   try {
     const batchOpts: {
-      onChunk?: (info: { processed: number; total: number; chunkIndex: number; chunkCount: number }) => void;
+      onChunk?: (info: {
+        processed: number;
+        total: number;
+        chunkIndex: number;
+        chunkCount: number;
+      }) => void;
       shouldCancel?: () => boolean | Promise<boolean>;
     } = {
       onChunk: (info) => {
-        if (!reportProgress) return;
-        updateTranslationProgress({
-          userId,
-          feedId: feedId as number,
-          processed: info.processed,
-          total: info.total,
-        });
+        options?.onTextProgress?.(info);
       },
     };
     if (options?.shouldCancel) batchOpts.shouldCancel = options.shouldCancel;
@@ -191,9 +318,6 @@ async function translateArticlesBatch(
       Boolean((error as { cancelled?: boolean })?.cancelled) ||
       /翻译已取消/.test(String((error as Error)?.message || error || ''));
     if (cancelled) {
-      if (reportProgress) {
-        markTranslationCancelled({ userId, feedId: feedId as number });
-      }
       return {
         total: articles.length,
         translated: 0,
@@ -205,9 +329,6 @@ async function translateArticlesBatch(
     const message = error instanceof Error ? error.message : String(error);
     console.warn(`[Translation] 批量翻译失败:`, message);
     if (isFatalTranslationError(error)) {
-      if (reportProgress) {
-        markTranslationFailed({ userId, feedId: feedId as number, error: message });
-      }
       return {
         total: articles.length,
         translated: 0,
@@ -220,9 +341,6 @@ async function translateArticlesBatch(
     translations = [];
     for (let i = 0; i < uniqueTexts.length; i += 1) {
       if (await isCancelled()) {
-        if (reportProgress) {
-          markTranslationCancelled({ userId, feedId: feedId as number });
-        }
         return {
           total: articles.length,
           translated: 0,
@@ -239,9 +357,6 @@ async function translateArticlesBatch(
         if (isFatalTranslationError(singleError)) {
           const fatalMsg =
             singleError instanceof Error ? singleError.message : String(singleError);
-          if (reportProgress) {
-            markTranslationFailed({ userId, feedId: feedId as number, error: fatalMsg });
-          }
           return {
             total: articles.length,
             translated: 0,
@@ -251,14 +366,12 @@ async function translateArticlesBatch(
           };
         }
       }
-      if (reportProgress) {
-        updateTranslationProgress({
-          userId,
-          feedId: feedId as number,
-          processed: i + 1,
-          total: uniqueTexts.length,
-        });
-      }
+      options?.onTextProgress?.({
+        processed: i + 1,
+        total: uniqueTexts.length,
+        chunkIndex: i,
+        chunkCount: uniqueTexts.length,
+      });
     }
   }
 
@@ -272,6 +385,8 @@ async function translateArticlesBatch(
   for (const ref of fieldRefs) {
     const zh = String(translations[ref.textIndex] || '').trim();
     if (!zh) continue;
+    // 过滤明显失败文案，避免写成「已翻译」
+    if (/^(Error:|RetriableError|Upgrade your plan)/i.test(zh)) continue;
     const slot = byArticle.get(ref.articleId) || {};
     if (ref.kind === 'title') {
       slot.title_zh = zh.slice(0, 500);
@@ -317,16 +432,9 @@ async function translateArticlesBatch(
     }
   }
 
-  console.log(`[Translation] 批量翻译完成：成功 ${translated}/${articles.length}，失败 ${failed}`);
-  if (reportProgress) {
-    markTranslationDone({
-      userId,
-      feedId: feedId as number,
-      translatedArticles: translated,
-      failedArticles: failed,
-      total: uniqueTexts.length,
-    });
-  }
+  console.log(
+    `[Translation] 分块回写完成：成功 ${translated}/${articles.length}，失败 ${failed}`,
+  );
   return { total: articles.length, translated, failed };
 }
 

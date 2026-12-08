@@ -85,6 +85,17 @@ export function getTranslationProgress(
   return progressByFeed.get(keyOf(userId, latestFeedId)) || null;
 }
 
+/** 手动全量翻译进行中时，爬取触发的 new_articles 不得覆盖顶栏进度 */
+function shouldIgnoreProgressWrite(
+  prev: TranslationProgress | undefined,
+  incomingJobType?: 'new_articles' | 'feed_all' | null,
+): boolean {
+  if (!prev || !incomingJobType) return false;
+  if (incomingJobType === 'feed_all') return false;
+  const inFlight = prev.status === 'queued' || prev.status === 'running';
+  return inFlight && prev.job_type === 'feed_all';
+}
+
 export function markTranslationQueued(input: {
   userId: number;
   feedId: number;
@@ -94,13 +105,21 @@ export function markTranslationQueued(input: {
 }): TranslationProgress {
   const now = Date.now();
   const prev = progressByFeed.get(keyOf(input.userId, input.feedId));
+  if (prev && shouldIgnoreProgressWrite(prev, input.jobType)) {
+    return prev;
+  }
+  // 显式传入 total（含 0）时以本次为准，避免沿用上次 done/running 的旧条数
+  const total =
+    typeof input.total === 'number' && Number.isFinite(input.total)
+      ? Math.max(0, Math.floor(input.total))
+      : Math.max(0, Math.floor(prev?.total ?? 0));
   return touch({
     status: 'queued',
     feed_id: input.feedId,
     feed_title: input.feedTitle ?? prev?.feed_title ?? null,
     job_type: input.jobType,
     processed: 0,
-    total: Math.max(0, Math.floor(input.total ?? prev?.total ?? 0)),
+    total,
     translated_articles: 0,
     failed_articles: 0,
     percent: 0,
@@ -119,21 +138,27 @@ export function markTranslationRunning(input: {
   feedTitle?: string | null;
   jobType: 'new_articles' | 'feed_all';
   total: number;
+  /** 分批回写时保留已成功/失败累计，避免进度条被重置 */
+  keepCounters?: boolean;
 }): TranslationProgress {
   const now = Date.now();
   const prev = progressByFeed.get(keyOf(input.userId, input.feedId));
+  if (prev && shouldIgnoreProgressWrite(prev, input.jobType)) {
+    return prev;
+  }
+  const keep = input.keepCounters === true && prev?.job_type === input.jobType;
   return touch({
     status: 'running',
     feed_id: input.feedId,
     feed_title: input.feedTitle ?? prev?.feed_title ?? null,
     job_type: input.jobType,
-    processed: 0,
+    processed: keep ? prev?.processed || 0 : 0,
     total: Math.max(0, Math.floor(input.total || 0)),
-    translated_articles: 0,
-    failed_articles: 0,
-    percent: 0,
+    translated_articles: keep ? prev?.translated_articles || 0 : 0,
+    failed_articles: keep ? prev?.failed_articles || 0 : 0,
+    percent: keep ? prev?.percent || 0 : 0,
     updated_at: now,
-    started_at: now,
+    started_at: keep && prev?.started_at ? prev.started_at : now,
     finished_at: null,
     error: null,
     user_id: input.userId,
@@ -148,9 +173,13 @@ export function updateTranslationProgress(input: {
   total?: number;
   translatedArticles?: number;
   failedArticles?: number;
+  jobType?: 'new_articles' | 'feed_all';
 }): TranslationProgress {
   const key = keyOf(input.userId, input.feedId);
   const prev = progressByFeed.get(key);
+  if (prev && shouldIgnoreProgressWrite(prev, input.jobType ?? null)) {
+    return prev;
+  }
   const now = Date.now();
   const total = Math.max(0, Math.floor(input.total ?? prev?.total ?? 0));
   const processed = Math.max(0, Math.floor(input.processed || 0));
@@ -158,7 +187,7 @@ export function updateTranslationProgress(input: {
     status: 'running',
     feed_id: input.feedId,
     feed_title: prev?.feed_title ?? null,
-    job_type: prev?.job_type ?? null,
+    job_type: input.jobType ?? prev?.job_type ?? null,
     processed,
     total,
     translated_articles: Math.max(
@@ -185,16 +214,20 @@ export function markTranslationDone(input: {
   translatedArticles: number;
   failedArticles: number;
   total?: number;
+  jobType?: 'new_articles' | 'feed_all';
 }): TranslationProgress {
   const key = keyOf(input.userId, input.feedId);
   const prev = progressByFeed.get(key);
+  if (prev && shouldIgnoreProgressWrite(prev, input.jobType ?? null)) {
+    return prev;
+  }
   const now = Date.now();
   const total = Math.max(0, Math.floor(input.total ?? prev?.total ?? 0));
   return touch({
     status: 'done',
     feed_id: input.feedId,
     feed_title: prev?.feed_title ?? null,
-    job_type: prev?.job_type ?? null,
+    job_type: input.jobType ?? prev?.job_type ?? null,
     processed: total || prev?.processed || 0,
     total,
     translated_articles: Math.max(0, Math.floor(input.translatedArticles || 0)),
@@ -213,15 +246,19 @@ export function markTranslationFailed(input: {
   userId: number;
   feedId: number;
   error: string;
+  jobType?: 'new_articles' | 'feed_all';
 }): TranslationProgress {
   const key = keyOf(input.userId, input.feedId);
   const prev = progressByFeed.get(key);
+  if (prev && shouldIgnoreProgressWrite(prev, input.jobType ?? null)) {
+    return prev;
+  }
   const now = Date.now();
   return touch({
     status: 'failed',
     feed_id: input.feedId,
     feed_title: prev?.feed_title ?? null,
-    job_type: prev?.job_type ?? null,
+    job_type: input.jobType ?? prev?.job_type ?? null,
     processed: prev?.processed || 0,
     total: prev?.total || 0,
     translated_articles: prev?.translated_articles || 0,

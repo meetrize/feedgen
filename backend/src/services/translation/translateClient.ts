@@ -8,16 +8,22 @@ import {
 import { mtranTranslateEnToZh, mtranTranslateEnToZhBatch } from './mtranClient';
 import {
   isLocalOpenAiCompatibleEndpoint,
+  isOllamaOpenAiEndpoint,
+  isThinkingHeavyOpenAiModel,
   openaiTranslateEnToZh,
   openaiTranslateEnToZhBatch,
   resolveOpenAiApiKey,
   resolveOpenAiBaseUrl,
 } from './openaiClient';
 import { invalidateTencentClient, tencentTranslateEnToZh, tencentTranslateEnToZhBatch } from './tencentClient';
-import { getEffectiveTranslationConfig } from './translationConfig';
+import {
+  getEffectiveTranslationConfig,
+  invalidateUserTranslationConfigCache,
+} from './translationConfig';
 
 export function invalidateTranslationClient(userId?: number): void {
   invalidateTencentClient(userId);
+  invalidateUserTranslationConfigCache(userId);
 }
 
 export async function isTranslationEnabled(userId: number): Promise<boolean> {
@@ -93,11 +99,18 @@ export async function textTranslateEnToZhBatch(
   }
 
   const normalized = texts.map((text) => normalizeBatchText(text));
-  // 本机 Ollama 等用更小批次：进度更跟手，且小模型 JSON 更不容易漏项
+  // OpenAI 兼容：Ollama/思考模型用小批；普通本机网关用 TRANSLATE_BATCH_SIZE（默认 20）
   let batchSize = getTranslateBatchSize();
   if (config.provider === 'openai' && isLocalOpenAiCompatibleEndpoint(resolveOpenAiBaseUrl(config))) {
-    const localSize = Number(process.env.OPENAI_TRANSLATE_LOCAL_BATCH_SIZE || 5);
-    batchSize = Math.min(batchSize, Math.max(1, Number.isFinite(localSize) ? Math.floor(localSize) : 5));
+    const baseUrl = resolveOpenAiBaseUrl(config);
+    const envLocal = Number(process.env.OPENAI_TRANSLATE_LOCAL_BATCH_SIZE);
+    if (Number.isFinite(envLocal) && envLocal > 0) {
+      batchSize = Math.min(batchSize, Math.max(1, Math.floor(envLocal)));
+    } else if (isOllamaOpenAiEndpoint(baseUrl)) {
+      batchSize = Math.min(batchSize, 5);
+    } else if (isThinkingHeavyOpenAiModel(String(config.secretId || ''))) {
+      batchSize = Math.min(batchSize, 8);
+    }
   }
   const chunks = chunkArray(normalized, batchSize);
   const out: string[] = [];
